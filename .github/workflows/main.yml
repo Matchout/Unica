@@ -1,4 +1,4 @@
-name: Build UniCanta Lite V6
+name: Build UniCanta Lite V7
 
 on:
   workflow_dispatch:
@@ -927,6 +927,162 @@ jobs:
           print('V6 UI prepared: new theme, search, bottom navigation, compact list, risk labels and settings')
 
 
+          # V7: synchronize system bars with the actual light/dark Compose theme.
+          # Keep edge-to-edge enabled on every supported Android version, including API 35+.
+          edit(activity, 'import android.os.Build', '''import androidx.compose.foundation.isSystemInDarkTheme
+          import androidx.compose.runtime.SideEffect
+          import androidx.core.view.WindowCompat''')
+          edit(activity, '''        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                      enableEdgeToEdge()
+                  }''', '        enableEdgeToEdge()')
+          edit(activity, '        setContent {\n', '''        setContent {
+                      val darkTheme = isSystemInDarkTheme()
+                      SideEffect {
+                          WindowCompat.getInsetsController(window, window.decorView).apply {
+                              isAppearanceLightStatusBars = !darkTheme
+                              isAppearanceLightNavigationBars = !darkTheme
+                          }
+                      }
+          ''')
+          # Explicitly expose the already-used AndroidX Core version to the launcher module.
+          edit(src / 'androidApp/build.gradle.kts',
+               '    implementation(libs.androidx.activity.compose)',
+               '    implementation(libs.androidx.activity.compose)\n    implementation(libs.androidx.core.ktx)')
+          # Apply matching defaults before Compose's first frame (including cold start).
+          for folder, parent, bg, light in (
+              ('values', 'android:Theme.Material.Light.NoActionBar', '#F3F4F6', 'true'),
+              ('values-night', 'android:Theme.Material.NoActionBar', '#101114', 'false'),
+          ):
+              write(src / 'androidApp/src/main/res' / folder / 'themes.xml', f'''<?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.Canta" parent="{parent}">
+                  <item name="android:windowBackground">{bg}</item>
+                  <item name="android:windowLightStatusBar">{light}</item>
+                  <item name="android:windowLightNavigationBar">{light}</item>
+              </style>
+          </resources>
+          ''')
+
+          # V7: real destination transitions; preserve Navigation's own back stack and
+          # predictive-back lifecycle, and animate the clip radius with the same transition.
+          # No new UI libraries and no changes to uninstall/reinstall operations.
+          nav = ui / 'CantaApp.kt'
+          edit(nav, 'import androidx.compose.foundation.layout.Box', '''import androidx.compose.animation.EnterExitState
+          import androidx.compose.animation.EnterTransition
+          import androidx.compose.animation.core.FastOutSlowInEasing
+          import androidx.compose.animation.core.LinearEasing
+          import androidx.compose.animation.core.animateDp
+          import androidx.compose.animation.core.tween
+          import androidx.compose.animation.fadeOut
+          import androidx.compose.animation.scaleOut
+          import androidx.compose.animation.slideInHorizontally
+          import androidx.compose.animation.slideOutHorizontally
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.ui.graphics.graphicsLayer
+          import androidx.compose.ui.unit.dp
+          import androidx.navigation.NavGraphBuilder
+          import androidx.compose.foundation.layout.Box''')
+          edit(nav, '        NavHost(navController = navController, startDestination = Screen.Main.route) {', '''        NavHost(
+                      navController = navController,
+                      startDestination = Screen.Main.route,
+                      modifier = Modifier.fillMaxSize(),
+                      enterTransition = {
+                          slideInHorizontally(
+                              animationSpec = tween(320, easing = FastOutSlowInEasing),
+                              initialOffsetX = { it },
+                          )
+                      },
+                      exitTransition = {
+                          slideOutHorizontally(
+                              animationSpec = tween(320, easing = FastOutSlowInEasing),
+                              targetOffsetX = { -it / 5 },
+                          )
+                      },
+                      popEnterTransition = {
+                          slideInHorizontally(
+                              animationSpec = tween(300, easing = FastOutSlowInEasing),
+                              initialOffsetX = { -it / 5 },
+                          )
+                      },
+                      popExitTransition = {
+                          slideOutHorizontally(
+                              animationSpec = tween(300, easing = FastOutSlowInEasing),
+                              targetOffsetX = { it },
+                          )
+                      },
+                      predictivePopEnterTransition = { _ -> EnterTransition.None },
+                      predictivePopExitTransition = { edge ->
+                          scaleOut(targetScale = 0.90f, animationSpec = tween(320, easing = LinearEasing)) +
+                              slideOutHorizontally(
+                                  animationSpec = tween(320, easing = LinearEasing),
+                                  targetOffsetX = { width -> if (edge == 0) width / 12 else -width / 12 },
+                              ) + fadeOut(animationSpec = tween(100, delayMillis = 220, easing = LinearEasing))
+                      },
+                  ) {''')
+          for old, new in (
+              ('composable(Screen.Main.route) {', 'litePage(Screen.Main.route) {'),
+              ('composable(route = Screen.Logs.route) {', 'litePage(Screen.Logs.route) {'),
+              ('composable(route = Screen.Settings.route) {', 'litePage(Screen.Settings.route) {'),
+              ('composable(route = Screen.Presets.route) {', 'litePage(Screen.Presets.route) {'),
+          ):
+              edit(nav, old, new)
+          with nav.open('a', encoding='utf-8') as out:
+              out.write('''
+
+          // Clip only the moving page; at rest it remains a normal edge-to-edge screen.
+          private fun NavGraphBuilder.litePage(route: String, content: @Composable () -> Unit) {
+              composable(route = route) {
+                  val radius by transition.animateDp(
+                      transitionSpec = { tween(320, easing = LinearEasing) },
+                      label = "lite_page_corner",
+                  ) { state ->
+                      if (state == EnterExitState.Visible) 0.dp else 28.dp
+                  }
+                  Box(
+                      modifier = Modifier.fillMaxSize()
+                          .graphicsLayer {
+                              shape = RoundedCornerShape(radius)
+                              clip = radius > 0.dp
+                          }
+                          .background(MaterialTheme.colorScheme.background),
+                  ) {
+                      content()
+                  }
+              }
+          }
+          ''')
+
+          # Smooth the existing app/restore pager and the bottom pill's color changes.
+          edit(main, 'import androidx.compose.foundation.background', '''import androidx.compose.animation.animateColorAsState
+          import androidx.compose.animation.core.FastOutSlowInEasing
+          import androidx.compose.animation.core.tween
+          import androidx.compose.foundation.background''')
+          for tab in ('INSTALLED', 'UNINSTALLED'):
+              edit(main, f'pagerState.animateScrollToPage(AppsType.{tab}.ordinal)',
+                   f'pagerState.animateScrollToPage(AppsType.{tab}.ordinal, animationSpec = tween(280, easing = FastOutSlowInEasing))')
+          edit(main, '    val tint = if (selected) colors.primary else colors.onSurfaceVariant', '''    val tint by animateColorAsState(
+                  targetValue = if (selected) colors.primary else colors.onSurfaceVariant,
+                  animationSpec = tween(200, easing = FastOutSlowInEasing),
+                  label = "lite_nav_tint",
+              )
+              val pillColor by animateColorAsState(
+                  targetValue = if (selected) colors.primaryContainer else colors.surface,
+                  animationSpec = tween(200, easing = FastOutSlowInEasing),
+                  label = "lite_nav_pill",
+              )''')
+          edit(main, '.background(if (selected) colors.primaryContainer else colors.surface)', '.background(pillColor)')
+          # Expand advanced settings with a short fade and a coordinated height animation.
+          edit(settings, 'import androidx.compose.animation.AnimatedVisibility', '''import androidx.compose.animation.core.FastOutSlowInEasing
+          import androidx.compose.animation.core.tween
+          import androidx.compose.animation.fadeIn
+          import androidx.compose.animation.fadeOut
+          import androidx.compose.animation.AnimatedVisibility''')
+          edit(settings, 'enter = expandVertically(),', 'enter = expandVertically(animationSpec = tween(260, easing = FastOutSlowInEasing)) + fadeIn(tween(200)),')
+          edit(settings, 'exit = shrinkVertically()', 'exit = shrinkVertically(animationSpec = tween(240, easing = FastOutSlowInEasing)) + fadeOut(tween(160))')
+          print('V7 UI prepared: system bar contrast, rounded navigation, predictive back, animated tabs and settings')
+
+
           # Credits and build provenance. Keep original licenses and provide the modified source.
           shutil.copy2(loc / 'LICENSE', src / 'LICENSE-UniCanta')
           write(src / 'LITE-CHANGES.md', f'''# UniCanta Lite (unofficial)
@@ -945,6 +1101,8 @@ jobs:
           The Android app is built without INTERNET permission. Database updates are
           obtained by rebuilding this workflow. Local risk rules do not guarantee safety.
           V6 introduces a HyperOS-inspired Compose UI (not the MIUIX library).
+          V7 adds contrast-aware system bars and rounded page transitions, including
+          predictive back gestures; navigation and uninstall safety logic are unchanged.
           The release variant uses the upstream R8 and resource shrinking rules.
           CI uses the runner's temporary debug key if no release key is configured;
           signatures may differ between runs. Do not treat it as a production key.
