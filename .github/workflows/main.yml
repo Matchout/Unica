@@ -1,4 +1,4 @@
-name: Build UniCanta Lite V8.3.1
+name: Build UniCanta Lite V8.4
 
 on:
   workflow_dispatch:
@@ -1724,17 +1724,124 @@ jobs:
           print('V8.3 UI prepared: root tabs, fast indicator and rounded card press feedback')
 
 
+          # V8.4: keep the selection count in a stable row and use a short FAB transition.
+          # Do not change selected package membership, operation callbacks or navigation.
+          for name in ('androidx.compose.animation.slideInVertically',
+                       'androidx.compose.animation.slideOutVertically',
+                       'androidx.compose.material3.FloatingActionButtonDefaults'):
+              add_import(main, name)
+          edit(main, '''        enter = fadeIn() + scaleIn(),
+                  exit = fadeOut() + scaleOut()''', '''        enter = fadeIn(animationSpec = tween(120)) + slideInVertically(
+                      animationSpec = tween(180, easing = FastOutSlowInEasing),
+                      initialOffsetY = { it / 5 },
+                  ),
+                  exit = fadeOut(animationSpec = tween(120)) + slideOutVertically(
+                      animationSpec = tween(140, easing = FastOutSlowInEasing),
+                      targetOffsetY = { it / 5 },
+                  ),
+                  label = "lite_action_fab",''')
+          edit(main, '''        ExtendedFloatingActionButton(
+                      onClick = onClick,
+                      shape = LiteShapes.card,''', '''        ExtendedFloatingActionButton(
+                      onClick = { if (visible) onClick() },
+                      shape = LiteShapes.card,
+                      elevation = FloatingActionButtonDefaults.elevation(
+                          defaultElevation = 2.dp,
+                          pressedElevation = 4.dp,
+                      ),''')
+
+          # The old selected-app Dropdown was inserted above the grid as soon as the
+          # first item was checked, causing a large jump at the same time as the FAB.
+          # Retain its review/remove/clear/detail actions in a bounded review dialog.
+          for name in ('androidx.compose.foundation.layout.heightIn',
+                       'androidx.compose.runtime.LaunchedEffect'):
+              add_import(app_list, name)
+          edit(app_list, '    var showAppDialog by remember { mutableStateOf<AppInfo?>(null) }', '''    var showAppDialog by remember { mutableStateOf<AppInfo?>(null) }
+              var showSelectedReview by remember { mutableStateOf(false) }''')
+          edit(app_list, '    val allowUnsafeUninstalls by settingsViewModel.allowUnsafeUninstalls.collectAsStateWithLifecycle()', '''    val allowUnsafeUninstalls by settingsViewModel.allowUnsafeUninstalls.collectAsStateWithLifecycle()
+              LaunchedEffect(selectedAppList.isEmpty()) {
+                  if (selectedAppList.isEmpty()) showSelectedReview = false
+              }''')
+          edit(app_list, '''            Text(
+                          stringResource(Res.string.lite_count, appList.size),
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          style = MaterialTheme.typography.labelMedium,
+                          modifier = Modifier.padding(horizontal = LiteSpacing.page, vertical = 4.dp),
+                      )''', '''            Row(
+                          modifier = Modifier.fillMaxWidth().heightIn(min = LiteSpacing.touch)
+                              .padding(horizontal = LiteSpacing.page),
+                          verticalAlignment = Alignment.CenterVertically,
+                      ) {
+                          Text(
+                              stringResource(Res.string.lite_count, appList.size),
+                              color = MaterialTheme.colorScheme.onSurfaceVariant,
+                              style = MaterialTheme.typography.labelMedium,
+                              modifier = Modifier.weight(1f),
+                          )
+                          if (selectedAppList.isNotEmpty()) {
+                              TextButton(onClick = { showSelectedReview = true }) {
+                                  Text(pluralStringResource(Res.plurals.num_selected_apps,
+                                      selectedAppList.size, selectedAppList.size))
+                              }
+                          }
+                      }''')
+          # Match the entire old conditional block, up to (but not including) the grid.
+          # The two neighboring anchors were verified against the real generated source.
+          replace_regex(app_list, r'(?ms)^            if \(selectedAppList\.isNotEmpty\(\)\) \{\n                Dropdown\(.*?^            \}\n(?:[ \t]*\n)*(?=            if \(appList\.isNotEmpty\(\)\) \{)', '''            if (showSelectedReview && selectedAppList.isNotEmpty()) {
+                          CantaDialog(
+                              onDismissRequest = { showSelectedReview = false },
+                              widthFraction = WIDE_DIALOG_WIDTH,
+                              title = pluralStringResource(Res.plurals.num_selected_apps,
+                                  selectedAppList.size, selectedAppList.size),
+                              buttons = {
+                                  TextButton(onClick = { showSelectedReview = false }) {
+                                      Text(stringResource(Res.string.ok))
+                                  }
+                              },
+                          ) {
+                              LazyColumn(
+                                  modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                                  verticalArrangement = Arrangement.spacedBy(LiteSpacing.gap),
+                              ) {
+                                  item {
+                                      TextButton(onClick = {
+                                          selectedAppList.forEach { appListModel.selectedApps.remove(it.packageName) }
+                                          showSelectedReview = false
+                                      }) {
+                                          Text(pluralStringResource(Res.plurals.clear_selected_apps,
+                                              selectedAppList.size, selectedAppList.size))
+                                      }
+                                  }
+                                  items(selectedAppList, key = { it.packageName }) { appInfo ->
+                                      SelectedAppTile(
+                                          appInfo = appInfo,
+                                          onCheckChanged = {
+                                              appListModel.selectedApps.remove(appInfo.packageName)
+                                          },
+                                          onShowDialog = {
+                                              showSelectedReview = false
+                                              showAppDialog = appInfo
+                                          },
+                                      )
+                                  }
+                              }
+                          }
+                      }
+
+          ''')
+          print('V8.4 UI prepared: short FAB motion, lighter elevation and stable selection toolbar')
+
           # Actual installed version and generated BuildInfo share Gradle properties.
           gradle_properties = src / 'gradle.properties'
           props = gradle_properties.read_text(encoding='utf-8')
           match = re.search(r'^version_code=(\d+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_code')
-          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 12}')
+          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 13}')
           match = re.search(r'^version_name=([^\n]+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_name')
-          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.8.3.1')
+          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.8.4')
           print('V8 UI prepared: design tokens, persistent navigation, opaque transitions, empty states and version')
 
           # Credits and build provenance. Keep original licenses and provide the modified source.
@@ -1763,7 +1870,9 @@ jobs:
           V8.3 makes the three root tabs peers, switches content immediately, and clips
           app card press feedback to the common card shape. Secondary navigation remains.
           V8.3.1 fixes the old pager removal anchor and preserves source-preparation logs.
-          The version is marked -lite.8.3.1 and the upstream attribution is retained.
+          V8.4 shortens FAB motion, reduces elevation, and keeps selection review
+          in a dialog instead of inserting a panel above the list.
+          The version is marked -lite.8.4 and the upstream attribution is retained.
           The release variant uses the upstream R8 and resource shrinking rules.
           CI uses the runner's temporary debug key if no release key is configured;
           signatures may differ between runs. Do not treat it as a production key.
