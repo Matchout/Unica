@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Checkout workflow
@@ -52,6 +52,43 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+
+      - name: Setup Android SDK command-line tools
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: 'platform-tools'
+          accept-android-sdk-licenses: 'true'
+          log-accepted-android-sdk-licenses: 'false'
+
+      - name: Prepare Android SDK
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=$(sed -n 's/^android-compileSdk = "\([0-9][0-9]*\)".*/\1/p' gradle/libs.versions.toml)
+          test -n "$sdk"
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$sdk_root" ]; then
+            echo '::error::Android SDK root is missing after setup-android'
+            exit 1
+          fi
+          manager=$(command -v sdkmanager || true)
+          if [ -z "$manager" ]; then
+            manager=$(find "$sdk_root/cmdline-tools" -type f -name sdkmanager -print | sort -V | tail -n 1)
+          fi
+          if [ -z "$manager" ] || [ ! -x "$manager" ]; then
+            echo '::error::Android SDK command-line tools are missing'
+            exit 1
+          fi
+          echo "Android SDK root: $sdk_root"
+          echo "Required compile SDK: $sdk"
+          echo "SDK manager: $manager"
+          "$manager" --sdk_root="$sdk_root" --version
+          if [ ! -s "$sdk_root/platforms/android-$sdk/android.jar" ]; then
+            "$manager" --sdk_root="$sdk_root" --install "platforms;android-$sdk"
+          fi
+          test -s "$sdk_root/platforms/android-$sdk/android.jar"
+          chmod +x gradlew
 
       - name: Generate Lite source code and resources
         shell: bash
@@ -394,18 +431,6 @@ jobs:
           path: output/unicanta-lite-source.tar.gz
           if-no-files-found: error
           retention-days: 30
-
-      - name: Prepare Android SDK
-        working-directory: source
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdk=$(sed -n 's/^android-compileSdk = "\([0-9][0-9]*\)".*/\1/p' gradle/libs.versions.toml)
-          test -n "$sdk"
-          if [ ! -d "$ANDROID_HOME/platforms/android-$sdk" ]; then
-            sdkmanager "platforms;android-$sdk"
-          fi
-          chmod +x gradlew
 
       - name: Build installable APK
         working-directory: source
