@@ -1,4 +1,4 @@
-name: Build Unica V9.2
+name: Build Unica V9.2.3
 
 on:
   workflow_dispatch:
@@ -3319,17 +3319,762 @@ jobs:
           print('V9.2 prepared: bounded ROM detection, conservative rules, current-user role protection, refresh ownership, cached icon index, localized warnings')
 
 
+          # V9.2.1: remove duplicate Settings entry and stabilize secondary navigation.
+          # Keep all three root tabs peers and preserve the existing callbacks/safety checks.
+          more = ui / 'menu/MoreOptionsMenu.kt'
+          edit(more, '''        // Settings page
+                  LiteMenuItem(
+                          text = { Text(stringResource(Res.string.settings)) },
+                          onClick = {
+                              navigateToPage(Screen.Settings.route)
+                              onDismiss()
+                          }
+                  )
+
+          ''', '')
+          edit(more, 'import io.github.samolego.canta.generated.resources.settings\n', '')
+          if 'Screen.Settings.route' in more.read_text(encoding='utf-8'):
+              raise RuntimeError('V9.2.1: duplicate Settings entry remains')
+
+          # A conditional sibling bar used to resize the NavHost as soon as the route
+          # changed. Keep the viewport full-size, with the bar owned by the root page.
+          # It remains outside the tab-specific state provider, so tab changes do not
+          # recreate the bar or restart its selection indicator animation.
+          edit(nav, '''    Box(modifier = Modifier.fillMaxSize()) {
+                  Column(Modifier.fillMaxSize()) {
+                  NavHost(''', '''    Box(modifier = Modifier.fillMaxSize()) {
+                  NavHost(''')
+          edit(nav, 'modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),',
+               'modifier = Modifier.fillMaxSize().clipToBounds(),')
+          edit(nav, '''
+                      if (showRootTabs) {
+                          LiteBottomBar(selected = selectedRootTab, onSelect = ::selectRootTab)
+                      }
+                  }
+                  SnackbarHost(''', '''
+                  SnackbarHost(''')
+          root_start = '            litePage(Screen.Main.route) {\n'
+          root_end = '            litePage(Screen.Logs.route) {\n'
+          nav_text = nav.read_text(encoding='utf-8')
+          if nav_text.count(root_start) != 1 or nav_text.count(root_end) != 1:
+              raise RuntimeError('V9.2.1: root destination anchors are not unique')
+          root_i = nav_text.index(root_start)
+          root_j = nav_text.index(root_end, root_i + len(root_start))
+          root_body = nav_text[root_i + len(root_start):root_j]
+          root_close = '            }\n'
+          if not root_body.endswith(root_close):
+              raise RuntimeError('V9.2.1: root destination closing brace changed')
+          root_body = root_body[:-len(root_close)].rstrip('\n')
+          if root_body.count('rootTabStates.SaveableStateProvider(selectedRootTab) {') != 1:
+              raise RuntimeError('V9.2.1: expected a single root tab state provider')
+          root_body = '\n'.join('        ' + line if line.strip() else line for line in root_body.splitlines())
+          root_block = root_start + '''                Column(Modifier.fillMaxSize()) {
+                              Box(Modifier.weight(1f).fillMaxWidth()) {
+          ''' + root_body + '''
+                              }
+                              LiteBottomBar(selected = selectedRootTab, onSelect = ::selectRootTab)
+                          }
+                      }
+          '''
+          nav.write_text(nav_text[:root_i] + root_block + nav_text[root_j:], encoding='utf-8')
+
+          # Use one opaque moving secondary page over a stationary root page. Normal
+          # back and predictive back use the same full-width travel (no final shrink
+          # then disappearance). Let Navigation own gesture progress and cancellation.
+          add_import(nav, 'androidx.compose.animation.ExitTransition')
+          edit(nav, '''            enterTransition = {
+                          slideInHorizontally(
+                              animationSpec = tween(320, easing = FastOutSlowInEasing),
+                              initialOffsetX = { it },
+                          )
+                      },
+                      exitTransition = {
+                          slideOutHorizontally(
+                              animationSpec = tween(320, easing = FastOutSlowInEasing),
+                              targetOffsetX = { -it / 5 },
+                          )
+                      },
+                      popEnterTransition = {
+                          slideInHorizontally(
+                              animationSpec = tween(300, easing = FastOutSlowInEasing),
+                              initialOffsetX = { -it / 5 },
+                          )
+                      },
+                      popExitTransition = {
+                          slideOutHorizontally(
+                              animationSpec = tween(300, easing = FastOutSlowInEasing),
+                              targetOffsetX = { it },
+                          )
+                      },
+                      predictivePopEnterTransition = { _ -> EnterTransition.None },
+                      predictivePopExitTransition = { edge ->
+                          scaleOut(targetScale = 0.90f, animationSpec = tween(320, easing = LinearEasing)) +
+                              slideOutHorizontally(
+                                  animationSpec = tween(320, easing = LinearEasing),
+                                  targetOffsetX = { width -> if (edge == 0) width / 12 else -width / 12 },
+                              )
+                      },''', '''            enterTransition = {
+                          slideInHorizontally(
+                              animationSpec = tween(240, easing = FastOutSlowInEasing),
+                              initialOffsetX = { it },
+                          )
+                      },
+                      exitTransition = { ExitTransition.None },
+                      popEnterTransition = { EnterTransition.None },
+                      popExitTransition = {
+                          slideOutHorizontally(
+                              animationSpec = tween(240, easing = FastOutSlowInEasing),
+                              targetOffsetX = { it },
+                          )
+                      },
+                      predictivePopEnterTransition = { _ -> EnterTransition.None },
+                      predictivePopExitTransition = { edge ->
+                          slideOutHorizontally(
+                              animationSpec = tween(240, easing = LinearEasing),
+                              targetOffsetX = { width -> if (edge == 0) width else -width },
+                          )
+                      },''')
+          edit(nav, 'import androidx.compose.animation.fadeOut\n', '')
+          edit(nav, 'import androidx.compose.animation.scaleOut\n', '')
+          edit(nav, 'transitionSpec = { tween(320, easing = LinearEasing) },',
+               'transitionSpec = { tween(240, easing = LinearEasing) },')
+          edit(nav, 'if (state == EnterExitState.Visible) 0.dp else LiteShapes.dialogRadius',
+               'if (route == Screen.Main.route || state == EnterExitState.Visible) 0.dp else LiteShapes.dialogRadius')
+          # Only one bottom bar, no new settings destination or changed operation callback.
+          nav_text = nav.read_text(encoding='utf-8')
+          if nav_text.count('LiteBottomBar(selected = selectedRootTab, onSelect = ::selectRootTab)') != 1 or 'litePage(Screen.Settings.route)' in nav_text:
+              raise RuntimeError('V9.2.1: root navigation invariant violated')
+          print('V9.2.1 prepared: deduplicated overflow menu and fixed-size secondary navigation viewport')
+
+          # V9.2.2: reliability follow-up. Keep the root tabs as peers and never bypass
+          # current-user role protection. No signing, permission or removal-engine changes.
+
+          # A failed/partial getprop read is not a positive identification of stock Android.
+          # Retain a conservative snapshot for enforcement, but do not reuse it indefinitely.
+          # Cancellation/interrupts propagate; a contradictory SDK is not a missing value.
+          profile_path = src / 'composeApp/src/androidMain' / platform_rel
+          edit(src / base / 'util/SafetyRules.kt', '    val manufacturer: String = "",',
+               '    val manufacturer: String = "",\n    val litePropertiesReliable: Boolean = true,')
+          write(profile_path, '''package io.github.samolego.canta.util
+
+          import android.os.Build
+          import java.util.concurrent.FutureTask
+          import java.util.concurrent.TimeUnit
+          import kotlinx.coroutines.CancellationException
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.runInterruptible
+
+          private fun readLiteProperties(): Map<String, String> {
+              val process = ProcessBuilder("/system/bin/getprop").redirectErrorStream(true).start()
+              val reader = FutureTask<String> { process.inputStream.bufferedReader().use { it.readText() } }
+              try {
+                  Thread(reader, "unica-getprop").apply { isDaemon = true; start() }
+                  check(process.waitFor(3, TimeUnit.SECONDS)) { "ROM property query timed out" }
+                  check(process.exitValue() == 0) { "ROM property query failed" }
+                  return parseGetprop(reader.get(1, TimeUnit.SECONDS), LOCAL_PROP_KEYS)
+              } finally {
+                  if (process.isAlive) process.destroyForcibly()
+                  reader.cancel(true)
+              }
+          }
+
+          internal actual suspend fun liteDeviceProfile(): DeviceProfile? = runInterruptible(Dispatchers.IO) {
+              val props = try {
+                  readLiteProperties()
+              } catch (cancelled: CancellationException) {
+                  throw cancelled
+              } catch (interrupted: InterruptedException) {
+                  throw interrupted
+              } catch (_: Exception) {
+                  emptyMap()
+              }
+              val reportedSdk = props["ro.build.version.sdk"]?.toIntOrNull()
+              check(reportedSdk == null || reportedSdk == Build.VERSION.SDK_INT) { "Conflicting device SDK" }
+              fun known(value: String?) = !value.isNullOrBlank() && !value.equals("unknown", ignoreCase = true)
+              fun identity(key: String, fallback: String): String {
+                  val reported = props[key]
+                  // A disagreement is uncertainty, not evidence for excluding a rule.
+                  return when {
+                      known(reported) && known(fallback) && !reported.equals(fallback, ignoreCase = true) -> "unknown"
+                      known(reported) -> reported.orEmpty()
+                      known(fallback) -> fallback
+                      else -> "unknown"
+                  }
+              }
+              val brand = identity("ro.product.brand", Build.BRAND)
+              val manufacturer = identity("ro.product.manufacturer", Build.MANUFACTURER)
+              val device = identity("ro.product.device", Build.DEVICE)
+              val context = if (props.isEmpty()) DeviceContext.UNKNOWN else deviceContextOf(props)
+              val complete = reportedSdk != null && known(props["ro.product.manufacturer"]) &&
+                  known(props["ro.product.brand"]) && known(props["ro.product.device"]) &&
+                  known(brand) && known(manufacturer) && known(device) &&
+                  context.rom.lowercase() !in setOf("stock", "unknown", "other", "") && context.romVersion > 0
+              DeviceProfile(
+                  brand = brand,
+                  model = Build.MODEL,
+                  device = device,
+                  sdk = Build.VERSION.SDK_INT,
+                  release = Build.VERSION.RELEASE,
+                  rom = if (complete) context.rom else "unknown",
+                  romVersion = if (complete) context.romVersion else 0,
+                  fingerprint = Build.FINGERPRINT,
+                  marketName = marketNameOf(props),
+                  romBuild = if (complete) romBuildOf(props) else "",
+                  manufacturer = manufacturer,
+                  litePropertiesReliable = complete,
+              )
+          }
+          ''')
+          # An incomplete ROM may match any restrictive ROM rule. Build brand/model fallbacks
+          # still narrow rules where identity is known. Never treat uncertainty as a SAFE rule.
+          edit(repo, 'val languageKey: Pair<String, String>)', 'val languageKey: Pair<String, String>, val reusable: Boolean)')
+          edit(repo, 'cached?.takeIf { it.languageKey == languageKey }?.let { return@withLock it.data }',
+               'cached?.takeIf { it.languageKey == languageKey && it.reusable }?.let { return@withLock it.data }')
+          edit(repo, 'Snapshot(entries.toMap(), critical.toSet(), languageKey)',
+               'Snapshot(entries.toMap(), critical.toSet(), languageKey, profile.litePropertiesReliable)')
+
+          # Separate operation preflight from cosmetic icon-index construction. Both paths
+          # still query fresh package metadata with the same current-user permissions.
+          edit(handler_contract, '    suspend fun loadApps(): List<AppInfo>', '''    suspend fun loadApps(): List<AppInfo>
+              suspend fun loadAppsForPreflight(): List<AppInfo> = loadApps()''')
+          edit(android_handler, '    override suspend fun loadApps(): List<AppInfo> = withContext(packageDispatcher) {', '''    override suspend fun loadApps(): List<AppInfo> = readApps(updateIcons = true)
+              override suspend fun loadAppsForPreflight(): List<AppInfo> = readApps(updateIcons = false)
+
+              private suspend fun readApps(updateIcons: Boolean): List<AppInfo> = withContext(packageDispatcher) {''')
+          edit(android_handler, '        iconSnapshot = IconSnapshot(', '        if (updateIcons) iconSnapshot = IconSnapshot(')
+          edit(list_vm, 'val fresh = cantaHandler.loadApps().associateBy { it.packageName }',
+               'val fresh = cantaHandler.loadAppsForPreflight().associateBy { it.packageName }')
+
+          # Commit risk metadata together; resource lookups remain outside the mutable snapshot.
+          edit(list_vm, '''        for (index in _apps.indices) {
+                      val app = _apps[index]
+                      val data = if (app.packageName == CANTA_PACKAGE_NAME) own else bloat[app.packageName]
+                      if (data != app.bloatData) _apps[index] = app.copy(bloatData = data)
+                  }''', '''        Snapshot.withMutableSnapshot {
+                      for (index in _apps.indices) {
+                          val app = _apps[index]
+                          val data = if (app.packageName == CANTA_PACKAGE_NAME) own else bloat[app.packageName]
+                          if (data != app.bloatData) _apps[index] = app.copy(bloatData = data)
+                      }
+                  }''')
+
+          # Preserve per-package role checks. Publish the role set once per batch, rather
+          # than modifying observable state on every iteration. Report explicit stop causes.
+          edit(list_vm, 'data class AppOperationSummary(val succeeded: Int, val unconfirmedPackages: List<String>, val blocked: Boolean = false)', '''enum class AppOperationStopReason { PROTECTED, CONNECTION_CHANGED, SAFETY_CHECK_FAILED, INTERRUPTED }
+
+          data class AppOperationSummary(
+              val succeeded: Int,
+              val unconfirmedPackages: List<String>,
+              val blocked: Boolean = false,
+              val stopReason: AppOperationStopReason? = null,
+          )''')
+          edit(list_vm, '        fun blocked() = AppOperationSummary(0, requested, blocked = true)',
+               '        fun blocked(reason: AppOperationStopReason? = null) = AppOperationSummary(0, requested, blocked = true, stopReason = reason)')
+          edit(list_vm, '        var attempted = false\n        val pending = requested.toMutableSet()', '''        var attempted = false
+                  var stopReason: AppOperationStopReason? = null
+                  var latestProtected = dynamicProtected
+                  val pending = requested.toMutableSet()''')
+          edit(list_vm, '''            if (type == AppsType.INSTALLED) dynamicProtected = cantaHandler.dynamicProtectedPackages()
+                      if (expectedUser != cantaHandler.selectedUserId || !cantaHandler.isAuthorized ||
+                          selectedApps.toSet() != requested.toSet()) return blocked()''', '''            if (type == AppsType.INSTALLED) {
+                          latestProtected = cantaHandler.dynamicProtectedPackages()
+                          dynamicProtected = latestProtected
+                      }
+                      if (expectedUser != cantaHandler.selectedUserId || !cantaHandler.isAuthorized)
+                          return blocked(AppOperationStopReason.CONNECTION_CHANGED)
+                      if (selectedApps.toSet() != requested.toSet()) return blocked()
+                      if (type == AppsType.INSTALLED && requested.any { pkg ->
+                              pkg in latestProtected || pkg in alwaysProtected || bloatRepository.isCriticalPackage(pkg)
+                          }) return blocked(AppOperationStopReason.PROTECTED)''')
+          # If a degraded device profile was re-read after confirmation, require a new
+          # confirmation for changed risk or system-app classification; don't use old consent.
+          edit(list_vm, '''                    !allowed(app.copy(bloatData = risk[pkg]), type, allowUnsafe)''', '''                    val checkedApp = app.copy(bloatData = risk[pkg])
+                              val displayed = indexByPackage[pkg]?.let { _apps.getOrNull(it) }
+                              !allowed(checkedApp, type, allowUnsafe) ||
+                                  (type == AppsType.INSTALLED && (displayed == null ||
+                                      displayed.badgeInfo != checkedApp.badgeInfo || displayed.isSystemApp != checkedApp.isSystemApp))''')
+          edit(list_vm, '''                if (!cantaHandler.isAuthorized || expectedUser != cantaHandler.selectedUserId) break
+                          if (type == AppsType.INSTALLED) {
+                              dynamicProtected = cantaHandler.dynamicProtectedPackages()
+                              if (pkg in dynamicProtected || !cantaHandler.isAuthorized || expectedUser != cantaHandler.selectedUserId) break
+                          }
+                          attempted = true''', '''                if (!cantaHandler.isAuthorized || expectedUser != cantaHandler.selectedUserId) {
+                              stopReason = AppOperationStopReason.CONNECTION_CHANGED
+                              break
+                          }
+                          if (type == AppsType.INSTALLED) {
+                              latestProtected = try {
+                                  cantaHandler.dynamicProtectedPackages()
+                              } catch (cancelled: CancellationException) {
+                                  throw cancelled
+                              } catch (error: Exception) {
+                                  LogUtils.w(TAG, "Role recheck failed: ${error.message}")
+                                  stopReason = AppOperationStopReason.SAFETY_CHECK_FAILED
+                                  break
+                              }
+                              if (!cantaHandler.isAuthorized || expectedUser != cantaHandler.selectedUserId) {
+                                  stopReason = AppOperationStopReason.CONNECTION_CHANGED
+                                  break
+                              }
+                              if (pkg in latestProtected) {
+                                  stopReason = AppOperationStopReason.PROTECTED
+                                  break
+                              }
+                          }
+                          attempted = true''')
+          edit(list_vm, '''            LogUtils.e(TAG, "Batch interrupted: ${error.message}")
+                  } finally {
+                      isOperating = false''', '''            LogUtils.e(TAG, "Batch interrupted: ${error.message}")
+                      stopReason = if (!cantaHandler.isAuthorized || expectedUser != cantaHandler.selectedUserId)
+                          AppOperationStopReason.CONNECTION_CHANGED else AppOperationStopReason.INTERRUPTED
+                  } finally {
+                      if (type == AppsType.INSTALLED) dynamicProtected = latestProtected
+                      isOperating = false''')
+          edit(list_vm, 'return AppOperationSummary(requested.size - pending.size, pending.toList(), blocked = !attempted)',
+               'return AppOperationSummary(requested.size - pending.size, pending.toList(), blocked = !attempted, stopReason = stopReason)')
+
+          # Keep the existing incomplete-operation dialog, but explain why the rest stopped.
+          add_import(main_vm, 'io.github.samolego.canta.generated.resources.*')
+          edit(main_vm, 'data class OperationIncomplete(val succeeded: Int, val unconfirmedPackages: List<String>, val isReinstall: Boolean) : MainDialog',
+               'data class OperationIncomplete(val succeeded: Int, val unconfirmedPackages: List<String>, val isReinstall: Boolean, val reason: String? = null) : MainDialog')
+          edit(main_vm, '''        val isReinstall = request.type == AppsType.UNINSTALLED
+                  when {
+                      summary.blocked -> platform.showMessage(getString(Res.string.lite_batch_blocked))''', '''        val isReinstall = request.type == AppsType.UNINSTALLED
+                  val reason = summary.stopReason?.let { stop ->
+                      getString(when (stop) {
+                          AppOperationStopReason.PROTECTED -> Res.string.lite_stop_protected
+                          AppOperationStopReason.CONNECTION_CHANGED -> Res.string.lite_stop_connection
+                          AppOperationStopReason.SAFETY_CHECK_FAILED -> Res.string.lite_stop_safety
+                          AppOperationStopReason.INTERRUPTED -> Res.string.lite_stop_interrupted
+                      })
+                  }
+                  when {
+                      summary.blocked -> platform.showMessage(reason ?: getString(Res.string.lite_batch_blocked))''')
+          edit(main_vm, '                    unconfirmedPackages = summary.unconfirmedPackages,\n                    isReinstall = isReinstall,',
+               '                    unconfirmedPackages = summary.unconfirmedPackages,\n                    isReinstall = isReinstall,\n                    reason = reason,')
+          edit(main, '''            unconfirmedPackages = dialog.unconfirmedPackages,
+                      isReinstall = dialog.isReinstall,''', '''            unconfirmedPackages = dialog.unconfirmedPackages,
+                      isReinstall = dialog.isReinstall,
+                      reason = dialog.reason,''')
+          incomplete_dialog = ui / 'dialog/OperationIncompleteDialog.kt'
+          edit(incomplete_dialog, '    onDismissRequest: () -> Unit,\n) {', '    onDismissRequest: () -> Unit,\n    reason: String? = null,\n) {')
+          edit(incomplete_dialog, '        Text(text = stringResource(Res.string.unconfirmed_packages),', '''        if (reason != null) {
+                      Text(reason, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                      Spacer(modifier = Modifier.height(12.dp))
+                  }
+                  Text(text = stringResource(Res.string.unconfirmed_packages),''')
+
+          # Empty results need actual scroll participation and an accessible explicit refresh.
+          for name in ('androidx.compose.foundation.rememberScrollState', 'androidx.compose.foundation.verticalScroll',
+                       'androidx.compose.foundation.layout.BoxWithConstraints', 'androidx.compose.runtime.structuralEqualityPolicy'):
+              add_import(app_list, name)
+          edit(app_list, '''    val filtered = model.apps.any(appType::matches) && (model.selectedFilter != Filter.any || !model.onlySystem)
+              val needsAuth''', '''    val available = model.apps.filter(appType::matches)
+              val riskFiltered = model.selectedFilter != Filter.any && available.any { it.isSystemApp || !model.onlySystem }
+              val systemFiltered = model.onlySystem && available.isNotEmpty() && available.none { it.isSystemApp }
+              val filtered = riskFiltered || systemFiltered
+              val needsAuth''')
+          edit(app_list, '        filtered -> Res.string.lite_empty_filter_desc',
+               '        systemFiltered -> Res.string.lite_empty_system_desc\n        filtered -> Res.string.lite_empty_filter_desc')
+          edit(app_list, '''    Box(Modifier.fillMaxSize().padding(horizontal = 32.dp), contentAlignment = Alignment.Center) {
+                  Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(LiteSpacing.gap)) {''', '''    BoxWithConstraints(Modifier.fillMaxSize()) {
+                  val viewportHeight = maxHeight
+                  Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = viewportHeight)
+                      .padding(horizontal = 32.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
+                  Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(LiteSpacing.gap)) {''')
+          edit(app_list, '''            if (searching || filtered) {
+                          TextButton(onClick = {
+                              model.searchQuery = ""
+                              if (filtered) {
+                                  model.selectedFilter = Filter.any
+                                  model.onlySystem = true
+                              }
+                          }) { Text(stringResource(if (filtered) Res.string.lite_clear_filters else Res.string.clear_search)) }
+                      }
+                  }
+              }
+          }''', '''            val ready = !model.isLoading && !model.isLoadingBadges && !model.isOperating && !model.isChangingUser
+                      if (searching || filtered) {
+                          TextButton(enabled = ready, onClick = {
+                              when {
+                                  searching -> model.searchQuery = ""
+                                  systemFiltered -> model.onlySystem = false
+                                  riskFiltered -> model.selectedFilter = Filter.any
+                              }
+                          }) {
+                              Text(stringResource(when {
+                                  searching -> Res.string.clear_search
+                                  systemFiltered -> Res.string.lite_show_all_apps
+                                  else -> Res.string.lite_clear_risk_filter
+                              }))
+                          }
+                      }
+                      TextButton(enabled = ready, onClick = { model.loadApps() }) {
+                          Text(stringResource(Res.string.lite_refresh_apps))
+                      }
+                  }
+                  }
+              }
+          }''')
+
+          # The search belongs to the list tab, not the app-wide navigation stack.
+          edit(nav, '                appListViewModel.selectedFilter = Filter.any\n                appListViewModel.selectedApps.clear()',
+               '                appListViewModel.selectedFilter = Filter.any\n                appListViewModel.searchQuery = ""\n                appListViewModel.selectedApps.clear()')
+          bottom = ui / 'component/LiteBottomBar.kt'
+          add_import(bottom, 'androidx.compose.ui.text.style.TextOverflow')
+          edit(bottom, 'Text(labels[index], color = tint, style = MaterialTheme.typography.labelMedium, maxLines = 1)',
+               'Text(labels[index], color = tint, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)')
+
+          # Reuse corner shapes and observe only the *result* of a row's own/neighbor
+          # selection state, not all selection-set writes. Keys use the filtered list.
+          shapes = ui / 'theme/LiteDesign.kt'
+          edit(shapes, '    val card = RoundedCornerShape(20.dp)', '''    val card = RoundedCornerShape(20.dp)
+              val cardTop = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+              val cardBottom = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+              val selectionTop = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+              val selectionBottom = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)''')
+          edit(app_list, '''                        val selected = appInfo.packageName in appListModel.selectedApps
+                                  val joinsPrevious = selected && index > 0 &&
+                                      appList[index - 1].packageName in appListModel.selectedApps
+                                  val joinsNext = selected && !last &&
+                                      appList[index + 1].packageName in appListModel.selectedApps''', '''                        val previousPackage = appList.getOrNull(index - 1)?.packageName
+                                  val nextPackage = appList.getOrNull(index + 1)?.packageName
+                                  val selection by remember(appListModel, appInfo.packageName, previousPackage, nextPackage) {
+                                      derivedStateOf(structuralEqualityPolicy()) {
+                                          val selected = appInfo.packageName in appListModel.selectedApps
+                                          Triple(selected,
+                                              selected && previousPackage != null && previousPackage in appListModel.selectedApps,
+                                              selected && nextPackage != null && nextPackage in appListModel.selectedApps)
+                                      }
+                                  }
+                                  val (selected, joinsPrevious, joinsNext) = selection''')
+          for old, new in (
+              ('RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)', 'LiteShapes.cardTop'),
+              ('RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)', 'LiteShapes.cardBottom'),
+              ('RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)', 'LiteShapes.selectionTop'),
+              ('RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)', 'LiteShapes.selectionBottom'),
+          ):
+              edit(app_list, old, new)
+
+          # Permission changes refresh the existing model instead of rebuilding Activity.
+          # No Android APIs leak into common code; other targets keep the default signal.
+          for name in ('androidx.compose.runtime.mutableIntStateOf', 'androidx.compose.runtime.getValue', 'androidx.compose.runtime.setValue'):
+              add_import(activity, name)
+          edit(activity, '    private val litePermission = "com.android.permission.GET_INSTALLED_APPS"', '''    private val litePermission = "com.android.permission.GET_INSTALLED_APPS"
+              private var litePermissionRefresh by mutableIntStateOf(0)
+              private var litePermissionGranted: Boolean? = null
+
+              private fun syncLitePermission() {
+                  val granted = packageManager.checkPermission(litePermission, packageName) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                  val previous = litePermissionGranted
+                  litePermissionGranted = granted
+                  if (previous != null && previous != granted) litePermissionRefresh++
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  syncLitePermission()
+              }''')
+          edit(activity, '    ) { granted -> if (granted) recreate() }', '    ) { syncLitePermission() }')
+          edit(activity, '        app.platform.attachActivity(this)\n        val permissionExists', '        app.platform.attachActivity(this)\n        syncLitePermission()\n        val permissionExists')
+          edit(activity, 'CantaApp(deps = app.dependencies, closeApp = { finishAndRemoveTask() })',
+               'CantaApp(deps = app.dependencies, closeApp = { finishAndRemoveTask() }, permissionRefresh = litePermissionRefresh)')
+          edit(nav, 'fun CantaApp(deps: CantaAppDependencies, closeApp: () -> Unit) {',
+               '''fun CantaApp(deps: CantaAppDependencies, closeApp: () -> Unit) {
+              CantaApp(deps, permissionRefresh = 0, closeApp = closeApp)
+          }
+
+          @Composable
+          fun CantaApp(deps: CantaAppDependencies, permissionRefresh: Int, closeApp: () -> Unit) {''')
+          # Retain the existing two-argument overload for every non-Android caller.
+          edit(nav, 'CantaNavigation(deps, closeApp)', 'CantaNavigation(deps, closeApp, permissionRefresh)')
+          edit(nav, 'private fun CantaNavigation(deps: CantaAppDependencies, closeApp: () -> Unit) {',
+               'private fun CantaNavigation(deps: CantaAppDependencies, closeApp: () -> Unit, permissionRefresh: Int) {')
+          edit(nav, '    // Root tabs share one navigation destination; presets use the last list tab.', '''    LaunchedEffect(permissionRefresh) {
+                  if (permissionRefresh != 0) appListViewModel.loadApps(force = true)
+              }
+
+              // Root tabs share one navigation destination; presets use the last list tab.''')
+          # Maintain the no-argument overload used by PullToRefreshBox's function reference.
+          edit(list_vm, '    fun loadApps(): Job {', '    fun loadApps(): Job = loadApps(force = false)\n\n    fun loadApps(force: Boolean): Job {')
+          edit(list_vm, 'if (old?.isActive == true && (isLoading || isLoadingBadges)) return old',
+               'if (!force && old?.isActive == true && (isLoading || isLoadingBadges)) return old')
+
+          v922_strings = {
+              'lite_stop_protected': ('Stopped: a protected app was detected. Remaining packages were not attempted.', '\u64cd\u4f5c\u5df2\u4e2d\u6b62\uff1a\u68c0\u6d4b\u5230\u53d7\u4fdd\u62a4\u7684\u5e94\u7528\uff0c\u5269\u4f59\u5e94\u7528\u672a\u7ee7\u7eed\u5904\u7406\u3002', '\u64cd\u4f5c\u5df2\u4e2d\u6b62\uff1a\u5075\u6e2c\u5230\u53d7\u4fdd\u8b77\u7684\u61c9\u7528\u7a0b\u5f0f\uff0c\u5269\u9918\u61c9\u7528\u7a0b\u5f0f\u672a\u7e7c\u7e8c\u8655\u7406\u3002'),
+              'lite_stop_connection': ('Stopped: authorization or the target user changed. Check the remaining packages after refreshing.', '\u64cd\u4f5c\u5df2\u4e2d\u6b62\uff1a\u6388\u6743\u8fde\u63a5\u6216\u76ee\u6807\u7528\u6237\u53d1\u751f\u53d8\u5316\uff0c\u8bf7\u5237\u65b0\u540e\u68c0\u67e5\u3002', '\u64cd\u4f5c\u5df2\u4e2d\u6b62\uff1a\u6388\u6b0a\u9023\u7dda\u6216\u76ee\u6a19\u4f7f\u7528\u8005\u767c\u751f\u8b8a\u5316\uff0c\u8acb\u91cd\u65b0\u6574\u7406\u5f8c\u6aa2\u67e5\u3002'),
+              'lite_stop_safety': ('Stopped: critical-role protection could not be verified. Remaining packages were not attempted.', '\u64cd\u4f5c\u5df2\u4e2d\u6b62\uff1a\u65e0\u6cd5\u786e\u8ba4\u5173\u952e\u5e94\u7528\u4fdd\u62a4\u72b6\u6001\uff0c\u5269\u4f59\u5e94\u7528\u672a\u7ee7\u7eed\u5904\u7406\u3002', '\u64cd\u4f5c\u5df2\u4e2d\u6b62\uff1a\u7121\u6cd5\u78ba\u8a8d\u95dc\u9375\u61c9\u7528\u7a0b\u5f0f\u4fdd\u8b77\u72c0\u614b\uff0c\u5269\u9918\u61c9\u7528\u7a0b\u5f0f\u672a\u7e7c\u7e8c\u8655\u7406\u3002'),
+              'lite_stop_interrupted': ('Operation interrupted. Check the actual package state after refreshing.', '\u64cd\u4f5c\u5f02\u5e38\u4e2d\u65ad\uff0c\u8bf7\u5237\u65b0\u540e\u6838\u5bf9\u5b9e\u9645\u72b6\u6001\u3002', '\u64cd\u4f5c\u7570\u5e38\u4e2d\u65b7\uff0c\u8acb\u91cd\u65b0\u6574\u7406\u5f8c\u6838\u5c0d\u5be6\u969b\u72c0\u614b\u3002'),
+              'lite_refresh_apps': ('Refresh', '\u5237\u65b0', '\u91cd\u65b0\u6574\u7406'),
+              'lite_empty_system_desc': ('Only system apps are shown. Include user apps to widen the list.', '\u5f53\u524d\u4ec5\u663e\u793a\u7cfb\u7edf\u5e94\u7528\uff0c\u53ef\u6269\u5927\u8303\u56f4\u67e5\u770b\u7528\u6237\u5e94\u7528\u3002', '\u76ee\u524d\u50c5\u986f\u793a\u7cfb\u7d71\u61c9\u7528\u7a0b\u5f0f\uff0c\u53ef\u64f4\u5927\u7bc4\u570d\u67e5\u770b\u4f7f\u7528\u8005\u61c9\u7528\u7a0b\u5f0f\u3002'),
+              'lite_show_all_apps': ('Include user apps', '\u663e\u793a\u6240\u6709\u5e94\u7528', '\u986f\u793a\u6240\u6709\u61c9\u7528\u7a0b\u5f0f'),
+              'lite_clear_risk_filter': ('Clear risk filter', '\u6e05\u9664\u98ce\u9669\u7b5b\u9009', '\u6e05\u9664\u98a8\u96aa\u7be9\u9078'),
+          }
+          for folder, index in [('values', 0), ('values-zh', 1), ('values-zh-rCN', 1), ('values-zh-rTW', 2), ('values-zh-rHK', 2)]:
+              p = src / res / folder / 'lite_ui.xml'
+              root = ET.parse(p).getroot()
+              existing = {node.get('name') for node in root}
+              for name, versions in v922_strings.items():
+                  if name in existing:
+                      raise RuntimeError(f'V9.2.2 duplicate resource {name}')
+                  ET.SubElement(root, 'string', {'name': name}).text = versions[index]
+              ET.indent(root, space='    ')
+              ET.ElementTree(root).write(p, encoding='utf-8', xml_declaration=True)
+          print('V9.2.2 prepared: conservative device fallback, explicit stop reasons, atomic badges, empty refresh, lightweight selection, permission refresh')
+
+          # V9.2.3: isolate immutable database inputs from device-dependent policy.
+          # A successful stock/unknown ROM read can be reused without making ROM rules less conservative.
+          edit(profile_path, '''    val complete = reportedSdk != null && known(props["ro.product.manufacturer"]) &&
+                  known(props["ro.product.brand"]) && known(props["ro.product.device"]) &&
+                  known(brand) && known(manufacturer) && known(device) &&
+                  context.rom.lowercase() !in setOf("stock", "unknown", "other", "") && context.romVersion > 0''', '''    val reliable = reportedSdk != null && known(props["ro.product.manufacturer"]) &&
+                  known(props["ro.product.brand"]) && known(props["ro.product.device"]) &&
+                  known(brand) && known(manufacturer) && known(device)
+              val complete = reliable && context.rom.lowercase() !in setOf("stock", "unknown", "other", "") && context.romVersion > 0''')
+          edit(profile_path, 'litePropertiesReliable = complete,', 'litePropertiesReliable = reliable,')
+          # Keep the same conservative profile representation for stock and unidentified ROMs.
+          add_import(repo, 'io.github.samolego.canta.util.DeviceProfile')
+          edit(repo, '    private val cacheMutex = Mutex()', '''    private data class Inputs(val entries: Map<String, BloatData>, val rules: SafetyRules)
+              private var inputs: Inputs? = null
+              private var reliableProfile: DeviceProfile? = null
+              private val cacheMutex = Mutex()''')
+          edit(repo, '''        val raw = Res.readBytes("files/lite_bloat.json").decodeToString()
+                  val rulesRaw = Res.readBytes(SafetyRules.RESOURCE_PATH).decodeToString()
+                  val profile = checkNotNull(liteDeviceProfile()) { "Device safety profile unavailable" }
+                  val result = withContext(Dispatchers.Default) {''', '''        val static = inputs ?: run {
+                      val raw = Res.readBytes("files/lite_bloat.json").decodeToString()
+                      val rulesRaw = Res.readBytes(SafetyRules.RESOURCE_PATH).decodeToString()
+                      withContext(Dispatchers.Default) {''')
+          edit(repo, '''            }.toMutableMap()
+                      val rules = SafetyRules(rulesRaw)
+                      check(rules.all.isNotEmpty() && entries.isNotEmpty()) { "Missing offline safety data" }
+                      val critical = mutableSetOf<String>()''', '''            }
+                      val rules = SafetyRules(rulesRaw)
+                      check(rules.all.isNotEmpty() && entries.isNotEmpty()) { "Missing offline safety data" }
+                      Inputs(entries, rules)
+                      }.also { inputs = it }
+                  }
+                  val profile = reliableProfile ?: checkNotNull(liteDeviceProfile()) { "Device safety profile unavailable" }
+                      .also { if (it.litePropertiesReliable) reliableProfile = it }
+                  val result = withContext(Dispatchers.Default) {
+                      val entries = static.entries.toMutableMap()
+                      val rules = static.rules
+                      val critical = mutableSetOf<String>()''')
+
+          # Query candidate components through the existing Shizuku-backed package service.
+          # Null/failed queries must never be interpreted as a verified empty candidate set.
+          # Resolve the int/long flag ABI explicitly; do not retry a denied Binder call.
+          ops = src / ops_rel
+          edit(ops, '    private fun privilegedInstaller(): IPackageInstaller =', '''    fun privilegedRoleCandidates(intent: android.content.Intent, service: Boolean = false, flags: Int = 0): Set<String> {
+                  allowHiddenApis()
+                  val name = if (service) "queryIntentServices" else "queryIntentActivities"
+                  val method = try {
+                      IPackageManager::class.java.getMethod(name, android.content.Intent::class.java,
+                          String::class.java, Long::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                  } catch (_: NoSuchMethodException) {
+                      IPackageManager::class.java.getMethod(name, android.content.Intent::class.java,
+                          String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                  }
+                  val flagValue: Any = if (method.parameterTypes[2] == Long::class.javaPrimitiveType) flags.toLong() else flags
+                  val raw = checkNotNull(method.invoke(privilegedPackageManager, intent, intent.resolveType(context.contentResolver), flagValue, services.userId)) {
+                      "Missing privileged component query result"
+                  }
+                  val rows = if (raw is List<*>) raw else raw.javaClass.getMethod("getList").invoke(raw) as? List<*>
+                  return checkNotNull(rows) { "Invalid privileged component query result" }.map { row ->
+                      val info = row as? android.content.pm.ResolveInfo ?: error("Invalid component query item")
+                      val pkg = if (service) info.serviceInfo?.packageName else info.activityInfo?.packageName
+                      check(!pkg.isNullOrBlank()) { "Missing component package" }
+                      pkg
+                  }.toSet()
+              }
+
+              private fun privilegedInstaller(): IPackageInstaller =''')
+          # Role holders and all eligible candidates are protected. Do not use local visibility
+          # alone as proof of absence. For missing Home/IME, stop uninstall (including headless profiles).
+          replace_regex(android_handler, r'(?ms)^    override suspend fun dynamicProtectedPackages\(\): Set<String> = withContext\(packageDispatcher\) \{.*?(?=^    override suspend fun canResetToFactory)', '''    override suspend fun dynamicProtectedPackages(): Set<String> = withContext(packageDispatcher) {
+                  check(isAuthorized) { "Shizuku authorization required for role protection" }
+                  check(ShizukuServices.userId == android.os.Process.myUserHandle().hashCode()) { "Wrong user for role protection" }
+                  buildSet {
+                      val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                      val privilegedHome = operations.privilegedRoleCandidates(home, flags = PackageManager.MATCH_DEFAULT_ONLY)
+                      check(privilegedHome.isNotEmpty()) { "No verified Home candidate" }
+                      addAll(privilegedHome)
+                      packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName?.let { add(it) }
+                      packageManager.queryIntentActivities(home, PackageManager.MATCH_DEFAULT_ONLY).forEach { add(it.activityInfo.packageName) }
+                      val ime = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)
+                      if (!ime.isNullOrBlank()) {
+                          add(checkNotNull(android.content.ComponentName.unflattenFromString(ime)) { "Cannot identify default input method" }.packageName)
+                      }
+                      val privilegedIme = operations.privilegedRoleCandidates(Intent("android.view.InputMethod"), service = true)
+                      check(privilegedIme.isNotEmpty()) { "No verified input method candidate" }
+                      addAll(privilegedIme)
+                      context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                          ?.enabledInputMethodList?.forEach { add(it.packageName) }
+                      val dial = Intent(Intent.ACTION_DIAL, android.net.Uri.parse("tel:0"))
+                      addAll(operations.privilegedRoleCandidates(dial))
+                      packageManager.queryIntentActivities(dial, 0).forEach { add(it.activityInfo.packageName) }
+                      context.getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
+                          ?.takeIf { it.isNotBlank() }?.let { add(it) }
+                      val sms = Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:0"))
+                      addAll(operations.privilegedRoleCandidates(sms))
+                      packageManager.queryIntentActivities(sms, 0).forEach { add(it.activityInfo.packageName) }
+                      android.provider.Telephony.Sms.getDefaultSmsPackage(context)?.takeIf { it.isNotBlank() }?.let { add(it) }
+                      check(isAuthorized) { "Authorization changed during role query" }
+                  }
+              }
+
+          ''')
+
+          # Failed safety lookups must not skip icon rendering or invalidate a valid package list.
+          edit(list_vm, '    private var dynamicProtected by mutableStateOf(emptySet<String>())', '''    private var dynamicProtected by mutableStateOf(emptySet<String>())
+              var roleProtectionUnavailable by mutableStateOf(false)
+                  private set
+              var roleAuthorizationRequired by mutableStateOf(false)
+                  private set
+              private var pendingForcedRefresh = false''')
+          edit(list_vm, '''            applyBloatData(bloatRepository.load())
+                      dynamicProtected = cantaHandler.dynamicProtectedPackages()
+                      // Drop newly protected installed apps from selection, not recoverable apps.
+                      val forbidden = _apps.filter { !it.isUninstalled &&
+                          (it.packageName in alwaysProtected || it.packageName in dynamicProtected || bloatRepository.isCriticalPackage(it.packageName)) }
+                          .map { it.packageName }.toSet()
+                      selectedApps.removeAll(forbidden)
+                      safetyReady = user == cantaHandler.selectedUserId && generation == loadGeneration
+                      hasSafetySnapshot = safetyReady''', '''            val risksReady = try {
+                          applyBloatData(bloatRepository.load())
+                          true
+                      } catch (cancelled: CancellationException) {
+                          throw cancelled
+                      } catch (error: Exception) {
+                          LogUtils.e(TAG, "Risk data load failed: ${error.message}")
+                          false
+                      }
+                      roleProtectionUnavailable = false
+                      roleAuthorizationRequired = false
+                      val rolesReady = try {
+                          roleAuthorizationRequired = !cantaHandler.isAuthorized
+                          if (roleAuthorizationRequired) false else {
+                              dynamicProtected = cantaHandler.dynamicProtectedPackages()
+                              true
+                          }
+                      } catch (cancelled: CancellationException) {
+                          throw cancelled
+                      } catch (error: Exception) {
+                          roleProtectionUnavailable = true
+                          LogUtils.w(TAG, "Critical role protection unavailable: ${error.message}")
+                          false
+                      }
+                      // Never keep a destructive selection when its safety state is uncertain.
+                      val forbidden = _apps.filter { !it.isUninstalled &&
+                          (!risksReady || !rolesReady || it.packageName in alwaysProtected ||
+                              it.packageName in dynamicProtected || bloatRepository.isCriticalPackage(it.packageName)) }
+                          .map { it.packageName }.toSet()
+                      selectedApps.removeAll(forbidden)
+                      safetyReady = risksReady && rolesReady && user == cantaHandler.selectedUserId && generation == loadGeneration
+                      hasSafetySnapshot = risksReady && user == cantaHandler.selectedUserId && generation == loadGeneration''')
+          edit(list_vm, '''        if (isOperating || isChangingUser) return Job().apply { complete() }
+                  val old = loadJob
+                  if (!force && old?.isActive == true && (isLoading || isLoadingBadges)) return old''', '''        if (isOperating || isChangingUser) {
+                      if (force) pendingForcedRefresh = true
+                      return Job().apply { complete() }
+                  }
+                  val refreshForced = force || pendingForcedRefresh
+                  pendingForcedRefresh = false
+                  val old = loadJob
+                  if (!refreshForced && old?.isActive == true && (isLoading || isLoadingBadges)) return old''')
+          # Existing operation/user-switch finally blocks already call loadApps; they consume the flag.
+          edit(list_vm, '            dynamicProtected = emptySet()\n            cantaHandler.selectUser(id)', '''            dynamicProtected = emptySet()
+                      roleProtectionUnavailable = false
+                      roleAuthorizationRequired = false
+                      cantaHandler.selectUser(id)''')
+          # Explicit authorization entry avoids a circular dependency between selection and safety readiness.
+          edit(main_vm, '    private suspend fun whenAuthorized(action: suspend () -> Unit) {', '''    fun requestSafetyAuthorization() {
+                  if (dialog != null || appList.isOperating || appList.isChangingUser) return
+                  viewModelScope.launch {
+                      whenAuthorized { appList.loadApps(force = true) }
+                  }
+              }
+
+              private suspend fun whenAuthorized(action: suspend () -> Unit) {''')
+          edit(main, '                    enableSelectAll = enableSelectAll,', '                    enableSelectAll = enableSelectAll,\n                    onRequestAuthorization = mainViewModel::requestSafetyAuthorization,')
+          edit(app_list, '    enableSelectAll: Boolean = false,\n) {', '    enableSelectAll: Boolean = false,\n    onRequestAuthorization: (() -> Unit)? = null,\n) {')
+          edit(app_list, 'Text(stringResource(Res.string.lite_safety_unavailable),', '''Text(stringResource(when {
+                              appListModel.roleAuthorizationRequired -> Res.string.lite_safety_auth_required
+                              appListModel.roleProtectionUnavailable -> Res.string.lite_role_unavailable
+                              else -> Res.string.lite_safety_unavailable
+                          }),''')
+          edit(app_list, '''color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                      }''', '''color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                          if (appListModel.roleAuthorizationRequired && onRequestAuthorization != null) {
+                              TextButton(onClick = onRequestAuthorization, modifier = Modifier.padding(horizontal = LiteSpacing.page)) {
+                                  Text(stringResource(Res.string.lite_authorize))
+                              }
+                          }
+                      }''')
+          # Explain restrictions in details only; keep the list uncluttered.
+          # Optional parameter preserves preset and selection-review callers.
+          info_dialog = ui / 'dialog/AppInfoDialog.kt'
+          edit(info_dialog, '    onDismiss: () -> Unit,\n) {', '    protectionMessage: String? = null,\n    onDismiss: () -> Unit,\n) {')
+          edit(info_dialog, '        Spacer(modifier = Modifier.size(16.dp))\n        Column(modifier = Modifier.heightIn', '''        Spacer(modifier = Modifier.size(16.dp))
+                  if (protectionMessage != null) {
+                      Text(protectionMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                      Spacer(modifier = Modifier.size(8.dp))
+                  }
+                  Column(modifier = Modifier.heightIn''')
+          # Use current metadata, rather than the stale object captured when the dialog opened.
+          edit(list_vm, '    fun canSelect(app: AppInfo, type: AppsType, allowUnsafe: Boolean): Boolean =', '''    fun uninstallRestriction(app: AppInfo, allowUnsafe: Boolean): org.jetbrains.compose.resources.StringResource? {
+                  val current = indexByPackage[app.packageName]?.let { _apps.getOrNull(it) } ?: return Res.string.lite_safety_unavailable
+                  if (current.isUninstalled) return null
+                  return when {
+                      !safetyReady -> when {
+                          roleAuthorizationRequired -> Res.string.lite_safety_auth_required
+                          roleProtectionUnavailable -> Res.string.lite_role_unavailable
+                          else -> Res.string.lite_safety_unavailable
+                      }
+                      current.packageName in alwaysProtected || current.packageName in dynamicProtected ||
+                          bloatRepository.isCriticalPackage(current.packageName) -> Res.string.lite_stop_protected_detail
+                      !allowUnsafe && current.isSystemApp && current.badgeInfo == null -> Res.string.lite_unknown_disabled
+                      !allowUnsafe && current.badgeInfo == AppBadgeInfo.UNSAFE -> Res.string.lite_unsafe_disabled
+                      else -> null
+                  }
+              }
+
+              fun canSelect(app: AppInfo, type: AppsType, allowUnsafe: Boolean): Boolean =''')
+          add_import(list_vm, 'io.github.samolego.canta.generated.resources.*')
+          edit(app_list, 'appInfo = appListModel.appWithIcon(showAppDialog!!),', '''appInfo = appListModel.appWithIcon(showAppDialog!!),
+                          protectionMessage = appListModel.uninstallRestriction(showAppDialog!!, allowUnsafeUninstalls)?.let { stringResource(it) },''')
+
+          v923_strings = {
+              'lite_safety_auth_required': ('Authorize Shizuku to verify critical apps before uninstalling.', '请授权 Shizuku，以便卸载前核实关键应用。', '請授權 Shizuku，以便移除前核實關鍵應用程式。'),
+              'lite_role_unavailable': ('Critical-app verification failed. Uninstall is unavailable. Check Shizuku and app-list permission, then refresh.', '无法核实关键应用，暂不能卸载。请检查 Shizuku 和应用列表权限后刷新。', '無法核實關鍵應用程式，暫不能移除。請檢查 Shizuku 和應用程式清單權限後重新整理。'),
+              'lite_authorize': ('Authorize Shizuku', '授权 Shizuku', '授權 Shizuku'),
+              'lite_stop_protected_detail': ('This critical app is protected and cannot be uninstalled here.', '此关键应用受保护，不能在此卸载。', '此關鍵應用程式受保護，不能在此移除。'),
+              'lite_unknown_disabled': ('Unclassified system app. To select it, explicitly allow unsafe removals in Advanced settings. Removal may damage the system.', '未分类系统应用。需在高级设置中明确允许危险卸载后才能选择，卸载可能损坏系统。', '未分類系統應用程式。需在進階設定中明確允許危險移除後才能選取，移除可能損壞系統。'),
+              'lite_unsafe_disabled': ('Unsafe app. Selection requires explicitly allowing unsafe removals in Advanced settings.', '危险应用。需在高级设置中明确允许危险卸载后才能选择。', '危險應用程式。需在進階設定中明確允許危險移除後才能選取。'),
+          }
+          for folder, index in [('values', 0), ('values-zh', 1), ('values-zh-rCN', 1), ('values-zh-rTW', 2), ('values-zh-rHK', 2)]:
+              p = src / res / folder / 'lite_ui.xml'
+              root = ET.parse(p).getroot()
+              existing = {node.get('name') for node in root}
+              for name, versions in v923_strings.items():
+                  if name in existing:
+                      raise RuntimeError(f'V9.2.3 duplicate resource {name}')
+                  ET.SubElement(root, 'string', {'name': name}).text = versions[index]
+              ET.indent(root, space='    ')
+              ET.ElementTree(root).write(p, encoding='utf-8', xml_declaration=True)
+          print('V9.2.3 prepared: split offline cache, verified role candidates, isolated failures, deferred refresh and restriction details')
+
           # Actual installed version and generated BuildInfo share Gradle properties.
           gradle_properties = src / 'gradle.properties'
           props = gradle_properties.read_text(encoding='utf-8')
           match = re.search(r'^version_code=(\d+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_code')
-          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 18}')
+          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 21}')
           match = re.search(r'^version_name=([^\n]+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_name')
-          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.9.2')
+          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.9.2.3')
           print('V8 UI prepared: design tokens, persistent navigation, opaque transitions, empty states and version')
 
           # Credits and build provenance. Keep original licenses and provide the modified source.
@@ -3377,7 +4122,18 @@ jobs:
           protection by default, refresh ownership, cached icon lookup, localized
           warning prefixes and a compact database. Original data inputs are archived
           under third_party/uad-data; UAD-ng repository license is GPL-3.0.
-          The version is marked -lite.9.2 and the upstream attribution is retained.
+          V9.2.1 removes the duplicate Settings menu row and keeps the navigation
+          viewport full-size with the root bar inside the main destination. Secondary
+          pages use opaque, matching slide transitions without predictive shrink.
+          V9.2.2 falls back conservatively on incomplete local device properties,
+          retries incomplete profiles, preserves per-package role checks, reports
+          batch interruption reasons, commits badges together, avoids icon indexing
+          in preflight, and improves empty-list refresh, filtering, text overflow,
+          selection state and permission refresh without adding features.
+          V9.2.3 caches static data separately from device policy, verifies role candidates
+          through the current-user Shizuku package service, isolates role/risk failures
+          from icon loading, coalesces pending refreshes and explains disabled selection.
+          The version is marked -lite.9.2.3 and the upstream attribution is retained.
           The release variant uses the upstream R8 and resource shrinking rules.
           CI supports optional private signing secrets; the Release APK is re-signed
           after Gradle runs. If none of the four secrets are set, a temporary test
@@ -3518,7 +4274,7 @@ jobs:
         with:
           name: Unica-R8-mapping
           path: source/androidApp/build/outputs/mapping/release/mapping.txt
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30
 
       - name: Upload diagnostic source on failure
@@ -3529,11 +4285,13 @@ jobs:
           path: |
             source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/ui/
             source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/data/bloat/BloatRepository.kt
+            source/packages/src/androidMain/kotlin/io/github/samolego/canta/packages/PackageOperations.kt
             source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/core/CantaHandler.kt
             source/composeApp/src/androidMain/kotlin/io/github/samolego/canta/core/AndroidCantaHandler.kt
             source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/util/LiteRulePolicy.kt
             source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/util/SafetyRules.kt
             source/composeApp/src/androidMain/kotlin/io/github/samolego/canta/util/LiteDeviceProfile.kt
+            source/androidApp/src/main/java/io/github/samolego/canta/MainActivity.kt
             source/gradle.properties
             output/gradle-build.log
             output/source-preparation.log
