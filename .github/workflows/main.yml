@@ -1,4 +1,4 @@
-name: Build UniCanta Lite V8.2
+name: Build UniCanta Lite V8.3
 
 on:
   workflow_dispatch:
@@ -1586,17 +1586,154 @@ jobs:
           add_import(filters, 'androidx.compose.ui.draw.clip')
           polish_edit(filters, '                            .clickable(onClick = onClick),', '                            .clip(LiteShapes.icon)\n                            .clickable(onClick = onClick),')
 
+          # V8.3: one root destination, immediate tab content changes and rounded press feedback.
+          # Keep the successful V8.2 patches above as the baseline. Secondary routes still
+          # use NavHost transitions, but root tabs are state, not navigation destinations.
+          add_import(nav, 'androidx.compose.runtime.saveable.rememberSaveable')
+          add_import(nav, 'androidx.compose.runtime.saveable.rememberSaveableStateHolder')
+          add_import(nav, 'androidx.compose.runtime.derivedStateOf')
+          edit(nav, '''    val pagerState = rememberPagerState(pageCount = { AppsType.entries.size })
+              val selectedAppsType = AppsType.entries[pagerState.currentPage]''', '''    var selectedRootTab by rememberSaveable { mutableIntStateOf(AppsType.INSTALLED.ordinal) }
+              var lastListTab by rememberSaveable { mutableIntStateOf(AppsType.INSTALLED.ordinal) }
+              val rootTabStates = rememberSaveableStateHolder()
+              val selectedAppsType by remember { derivedStateOf { AppsType.entries[lastListTab] } }
+              fun selectRootTab(index: Int) {
+                  if (index == selectedRootTab) return
+                  if (index in AppsType.entries.indices) {
+                      if (lastListTab != index) {
+                          appListViewModel.selectedFilter = Filter.any
+                          appListViewModel.selectedApps.clear()
+                      }
+                      lastListTab = index
+                  }
+                  selectedRootTab = index
+              }''')
+          edit(nav, '    val showRootTabs = currentRoute == Screen.Main.route || currentRoute == Screen.Settings.route\n    val selectedRootTab = if (currentRoute == Screen.Settings.route) 2 else pagerState.currentPage', '    val showRootTabs = currentRoute == Screen.Main.route')
+
+          # Move the existing settings implementation into the Main destination without
+          # rewriting any settings callbacks or user-selection/version-tap logic.
+          nav_text = nav.read_text(encoding='utf-8')
+          main_start = '            litePage(Screen.Main.route) {\n'
+          settings_start = '            litePage(Screen.Settings.route) {\n'
+          logs_start = '            litePage(Screen.Logs.route) {\n'
+          presets_start = '            litePage(Screen.Presets.route) {\n'
+          for anchor in (main_start, settings_start, logs_start, presets_start):
+              if nav_text.count(anchor) != 1:
+                  raise RuntimeError(f'V8.3: unexpected destination: {anchor!r}')
+          mi, li, si, pi = (nav_text.index(a) for a in (main_start, logs_start, settings_start, presets_start))
+          if not mi < li < si < pi:
+              raise RuntimeError('V8.3: unexpected destination order')
+          main_block = nav_text[mi + len(main_start):li]
+          settings_block = nav_text[si + len(settings_start):pi]
+          def destination_body(block):
+              # Strip only the destination's outer closing brace, not inner callbacks.
+              match = re.search(r'(?m)^            \}[ \t]*\n\s*\Z', block)
+              if match is None:
+                  raise RuntimeError('V8.3: destination closing brace not found')
+              return block[:match.start()].rstrip('\n')
+          main_body = destination_body(main_block)
+          settings_body = destination_body(settings_block)
+          if main_body.count('pagerState = pagerState,') != 1 or main_body.count('navigateToPage = { navController.navigate(it) },') != 1:
+              raise RuntimeError('V8.3: unexpected MainScreen signature or navigation callback')
+          main_body = main_body.replace('pagerState = pagerState,', 'selectedAppsType = selectedAppsType,')
+          main_body = main_body.replace('navigateToPage = { navController.navigate(it) },', '''navigateToPage = { route ->
+                                  if (route == Screen.Settings.route) selectRootTab(2)
+                                  else navController.navigate(route)
+                              },''')
+          if settings_body.count('onNavigateBack = { navController.navigateUp() },') != 1:
+              raise RuntimeError('V8.3: unexpected settings back callback')
+          settings_body = settings_body.replace('onNavigateBack = { navController.navigateUp() },', 'onNavigateBack = { selectRootTab(lastListTab) },')
+
+          def nest(body, count):
+              return '\n'.join((' ' * count + line) if line.strip() else line for line in body.splitlines())
+          root_block = main_start + '''                rootTabStates.SaveableStateProvider(selectedRootTab) {
+                              if (selectedRootTab == 2) {
+          ''' + nest(settings_body, 8) + '''
+                              } else {
+          ''' + nest(main_body, 8) + '''
+                              }
+                          }
+                      }
+          '''
+          # Keep the Logs and Presets destinations intact.
+          nav_text = nav_text[:mi] + root_block + nav_text[li:si] + nav_text[pi:]
+          nav.write_text(nav_text, encoding='utf-8')
+          replace_regex(nav, r'(?ms)^                LiteBottomBar\(selected = selectedRootTab, onSelect = \{ index ->\n.*?^                \}\)\s*$', '                LiteBottomBar(selected = selectedRootTab, onSelect = ::selectRootTab)')
+          # A local function reference is stable in Kotlin; no new navigation back handler.
+          # Remove the old pager import and comment now that the tab index is plain state.
+          edit(nav, 'import androidx.compose.foundation.pager.rememberPagerState\n', '')
+          edit(nav, '    // Hoisted so preset-applying (below) knows which tab is showing.', '    // Root tabs share one navigation destination; presets use the last list tab.')
+
+          # The app list is no longer a horizontally animated Pager. Each root tab owns
+          # its own saveable UI state, while the ViewModels and operation logic stay hoisted.
+          edit(main, '    pagerState: PagerState,', '    selectedAppsType: AppsType,')
+          replace_regex(main, r'(?ms)^    // Pager state is hoisted to CantaNavigation.*?^    \}\n(?=    Scaffold\()', '')
+          replace_regex(main, r'(?ms)^            HorizontalPager\(\n.*?^            \}\n', '''            PullToRefreshBox(
+                          isRefreshing = appListViewModel.isLoading,
+                          onRefresh = appListViewModel::loadApps,
+                          modifier = Modifier.weight(1f).fillMaxWidth(),
+                      ) {
+                          AppList(
+                              appType = selectedAppsType,
+                              appListModel = appListViewModel,
+                              settingsViewModel = settingsViewModel,
+                              platform = platform,
+                              handler = handler,
+                              enableSelectAll = enableSelectAll,
+                          )
+                      }
+          ''')
+          for unused in ('androidx.compose.foundation.pager.HorizontalPager',
+                         'androidx.compose.foundation.pager.PagerState',
+                         'androidx.compose.runtime.LaunchedEffect',
+                         'androidx.compose.runtime.snapshotFlow',
+                         'kotlinx.coroutines.flow.drop'):
+              edit(main, 'import ' + unused + '\n', '')
+          # Make the selection-safety boundary explicit: one visible list, with a single
+          # tab-change handler that clears old selections before rendering the next list.
+          if 'pagerState' in main.read_text(encoding='utf-8') or 'pagerState' in nav.read_text(encoding='utf-8'):
+              raise RuntimeError('V8.3: obsolete pager references remain')
+
+          bottom = ui / 'component/LiteBottomBar.kt'
+          edit(bottom, 'tween(240, easing = FastOutSlowInEasing)', 'tween(150, easing = FastOutSlowInEasing)')
+          edit(bottom, 'val tint by animateColorAsState(if (active) colors.primary else colors.onSurfaceVariant, tween(180), label = "lite_nav_tint")', 'val tint = if (active) colors.primary else colors.onSurfaceVariant')
+          # Tab selection itself is the feedback; suppress a second overlapping ripple
+          # on the already-clipped pill, keeping its selectable accessibility semantics.
+          add_import(bottom, 'androidx.compose.foundation.interaction.MutableInteractionSource')
+          add_import(bottom, 'androidx.compose.runtime.remember')
+          edit(bottom, '.selectable(selected = active, role = Role.Tab, onClick = { onSelect(index) })', '''.selectable(
+                                          selected = active,
+                                          interactionSource = remember { MutableInteractionSource() },
+                                          indication = null,
+                                          role = Role.Tab,
+                                          onClick = { onSelect(index) },
+                                      )''')
+          edit(bottom, 'import androidx.compose.animation.animateColorAsState\n', '')
+
+          # Use the card's own clickable Surface instead of the inner rectangular Row.
+          # Its existing shape clips the press indication. The nested, clipped toggleable
+          # retains its own checkbox semantics, enabled flag and onCheckChanged callback.
+          edit(tile, '''    Surface(
+                  modifier = modifier.fillMaxWidth(),
+                  shape = LiteShapes.card,''', '''    Surface(
+                  onClick = onShowDialog,
+                  modifier = modifier.fillMaxWidth(),
+                  shape = LiteShapes.card,''')
+          edit(tile, 'modifier = Modifier.weight(1f).clickable(onClick = onShowDialog),', 'modifier = Modifier.weight(1f),')
+          print('V8.3 UI prepared: root tabs, fast indicator and rounded card press feedback')
+
+
           # Actual installed version and generated BuildInfo share Gradle properties.
           gradle_properties = src / 'gradle.properties'
           props = gradle_properties.read_text(encoding='utf-8')
           match = re.search(r'^version_code=(\d+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_code')
-          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 10}')
+          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 11}')
           match = re.search(r'^version_name=([^\n]+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_name')
-          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.8.2')
+          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.8.3')
           print('V8 UI prepared: design tokens, persistent navigation, opaque transitions, empty states and version')
 
           # Credits and build provenance. Keep original licenses and provide the modified source.
@@ -1622,7 +1759,9 @@ jobs:
           V8 consolidates UI design tokens, uses shared root navigation, removes whole-page
           predictive-back fading, and improves empty states and selection indicators.
           V8.2 scopes the settings icon-spacing patch to the ordinary settings row.
-          The version is marked -lite.8.2 and the upstream attribution is retained.
+          V8.3 makes the three root tabs peers, switches content immediately, and clips
+          app card press feedback to the common card shape. Secondary navigation remains.
+          The version is marked -lite.8.3 and the upstream attribution is retained.
           The release variant uses the upstream R8 and resource shrinking rules.
           CI uses the runner's temporary debug key if no release key is configured;
           signatures may differ between runs. Do not treat it as a production key.
