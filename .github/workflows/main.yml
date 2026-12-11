@@ -1,4 +1,4 @@
-name: Build UniCanta Lite V9.1
+name: Build UniCanta Lite V9.1.1
 
 on:
   workflow_dispatch:
@@ -2752,17 +2752,225 @@ jobs:
               ET.ElementTree(root).write(p, encoding='utf-8', xml_declaration=True)
           print('V9.1 prepared: minimal navigation, lazy continuous rows, grouped settings, independent icons and atomic refresh')
 
+
+          # V9.1.1: local interaction polish only. Keep V9.1 data and operation code unchanged.
+          # Match against the output of V9.1, not against moving upstream source.
+          badge = ui / 'component/AppBadge.kt'
+          edit(tile, 'FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {', '''FlowRow(
+                                  horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                  verticalArrangement = Arrangement.spacedBy(3.dp),
+                                  itemVerticalAlignment = Alignment.CenterVertically,
+                              ) {''')
+          # Preserve the original warning palette and full-danger text; compact only the inline chip.
+          edit(badge, 'fun AppBadge(type: AppBadgeInfo) {', 'fun AppBadge(type: AppBadgeInfo, compact: Boolean = false) {')
+          edit(badge, 'LiteBadge(liteBadgeLabel(type), background, foreground)', 'LiteBadge(liteBadgeLabel(type), background, foreground, compact = compact)')
+          edit(badge, 'private fun LiteBadge(label: String, background: Color, foreground: Color) {', 'private fun LiteBadge(label: String, background: Color, foreground: Color, compact: Boolean = false) {')
+          edit(badge, 'Modifier.padding(horizontal = 7.dp, vertical = 3.dp)', 'Modifier.padding(horizontal = 7.dp, vertical = if (compact) 1.dp else 3.dp)')
+          edit(badge, '''    if (type == AppBadgeInfo.UNSAFE) {
+                  AppBadge(type)
+                  return
+              }''', '''    if (type == AppBadgeInfo.UNSAFE) {
+                  AppBadge(type, compact = true)
+                  return
+              }''')
+
+          # Keep the existing clickable/toggleable/selectable semantics and callbacks.
+          # Draw a small, fixed-size tint behind the content. No expanding ripple, size
+          # animation, or layout invalidation on each animation frame. Focus stays visible
+          # for keyboard/D-pad navigation; the pressed state follows Compose interactions.
+          write(ui / 'component/LitePressFeedback.kt', '''package io.github.samolego.canta.ui.component
+
+          import androidx.compose.animation.core.animateFloatAsState
+          import androidx.compose.animation.core.tween
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.interaction.InteractionSource
+          import androidx.compose.foundation.interaction.MutableInteractionSource
+          import androidx.compose.foundation.interaction.collectIsFocusedAsState
+          import androidx.compose.foundation.interaction.collectIsPressedAsState
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.selection.toggleable
+          import androidx.compose.foundation.selection.triStateToggleable
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.ProvideTextStyle
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.remember
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.draw.drawWithContent
+          import androidx.compose.ui.geometry.CornerRadius
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.geometry.Size
+          import androidx.compose.ui.graphics.graphicsLayer
+          import androidx.compose.ui.semantics.Role
+          import androidx.compose.ui.state.ToggleableState
+          import androidx.compose.ui.unit.dp
+          import io.github.samolego.canta.ui.theme.LiteShapes
+          import io.github.samolego.canta.ui.theme.LiteSpacing
+
+          @Composable
+          private fun Modifier.litePressTint(source: InteractionSource, round: Boolean = false): Modifier {
+              val pressed by source.collectIsPressedAsState()
+              val focused by source.collectIsFocusedAsState()
+              val opacity by animateFloatAsState(
+                  targetValue = when {
+                      pressed -> 0.06f
+                      focused -> 0.09f
+                      else -> 0f
+                  },
+                  animationSpec = tween(if (pressed || focused) 80 else 120),
+                  label = "lite_press_tint",
+              )
+              val ink = MaterialTheme.colorScheme.onSurface
+              // Read animation state inside the draw phase, not composition or layout.
+              return drawWithContent {
+                  val strength = opacity
+                  if (strength > 0f) {
+                      val dx = if (round) 5.dp.toPx() else 4.dp.toPx()
+                      val dy = if (round) 5.dp.toPx() else 2.dp.toPx()
+                      val w = size.width - 2f * dx
+                      val h = size.height - 2f * dy
+                      if (w > 0f && h > 0f) {
+                          val radius = if (round) minOf(w, h) / 2f else minOf(12.dp.toPx(), w / 2f, h / 2f)
+                          drawRoundRect(
+                              color = ink.copy(alpha = strength),
+                              topLeft = Offset(dx, dy),
+                              size = Size(w, h),
+                              cornerRadius = CornerRadius(radius, radius),
+                          )
+                      }
+                  }
+                  drawContent()
+              }
+          }
+
+          @Composable
+          internal fun Modifier.liteClickable(
+              enabled: Boolean = true,
+              role: Role? = null,
+              onClick: () -> Unit,
+          ): Modifier {
+              val source = remember { MutableInteractionSource() }
+              return litePressTint(source).clickable(
+                  interactionSource = source,
+                  indication = null,
+                  enabled = enabled,
+                  role = role,
+                  onClick = onClick,
+              )
+          }
+
+          @Composable
+          internal fun Modifier.liteToggleable(
+              value: Boolean,
+              enabled: Boolean = true,
+              role: Role? = null,
+              round: Boolean = false,
+              onValueChange: (Boolean) -> Unit,
+          ): Modifier {
+              val source = remember { MutableInteractionSource() }
+              return litePressTint(source, round).toggleable(
+                  value = value,
+                  interactionSource = source,
+                  indication = null,
+                  enabled = enabled,
+                  role = role,
+                  onValueChange = onValueChange,
+              )
+          }
+
+          @Composable
+          internal fun Modifier.liteTriStateToggleable(
+              state: ToggleableState,
+              enabled: Boolean = true,
+              role: Role? = null,
+              onClick: () -> Unit,
+          ): Modifier {
+              val source = remember { MutableInteractionSource() }
+              return litePressTint(source).triStateToggleable(
+                  state = state,
+                  interactionSource = source,
+                  indication = null,
+                  enabled = enabled,
+                  role = role,
+                  onClick = onClick,
+              )
+          }
+
+          @Composable
+          internal fun Modifier.liteIconPress(source: InteractionSource): Modifier {
+              val pressed by source.collectIsPressedAsState()
+              val focused by source.collectIsFocusedAsState()
+              val opacity by animateFloatAsState(
+                  targetValue = if (pressed || focused) 0.75f else 1f,
+                  animationSpec = tween(if (pressed || focused) 80 else 120),
+                  label = "lite_icon_press",
+              )
+              return graphicsLayer { alpha = opacity }
+          }
+
+          @Composable
+          internal fun LiteMenuItem(text: @Composable () -> Unit, onClick: () -> Unit) {
+              Row(
+                  modifier = Modifier.fillMaxWidth()
+                      .padding(horizontal = 4.dp)
+                      .clip(LiteShapes.icon)
+                      .liteClickable(role = Role.Button, onClick = onClick)
+                      .heightIn(min = LiteSpacing.touch)
+                      .padding(horizontal = 12.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+              ) {
+                  ProvideTextStyle(MaterialTheme.typography.bodyLarge) { text() }
+              }
+          }
+          ''')
+
+          edit(tile, '.clickable(onClick = onShowDialog)', '.liteClickable(onClick = onShowDialog)')
+          edit(tile, '.toggleable(value = isSelected, enabled = enabled,', '.liteToggleable(value = isSelected, enabled = enabled, round = true,')
+          edit(settings_item, 'Modifier.clickable(enabled = enabled, onClick = onClick)', 'Modifier.liteClickable(enabled = enabled, onClick = onClick)')
+          edit(settings_item, 'Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)', 'Modifier.liteToggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)')
+          edit(ui / 'component/CheckboxRow.kt', '.triStateToggleable(', '.liteTriStateToggleable(')
+          add_import(filters, 'io.github.samolego.canta.ui.component.liteClickable')
+          edit(filters, '.clickable(onClick = onClick)', '.liteClickable(onClick = onClick)')
+          more = ui / 'menu/MoreOptionsMenu.kt'
+          add_import(more, 'io.github.samolego.canta.ui.component.LiteMenuItem')
+          # All four overflow rows use the same visual feedback; leave their actions untouched.
+          s = more.read_text(encoding='utf-8')
+          if s.count('DropdownMenuItem(') != 4:
+              raise RuntimeError('V9.1.1: unexpected overflow item count')
+          more.write_text(s.replace('DropdownMenuItem(', 'LiteMenuItem('), encoding='utf-8')
+
+          # Flat root navigation: no full-tab ripple. The icon alone acknowledges a press.
+          bottom = ui / 'component/LiteBottomBar.kt'
+          add_import(bottom, 'androidx.compose.foundation.interaction.MutableInteractionSource')
+          add_import(bottom, 'androidx.compose.runtime.remember')
+          edit(bottom, 'val active = selected == index', 'val active = selected == index\n                    val pressSource = remember { MutableInteractionSource() }')
+          edit(bottom, '.selectable(selected = active, role = Role.Tab, onClick = { onSelect(index) })', '''.selectable(
+                                          selected = active,
+                                          interactionSource = pressSource,
+                                          indication = null,
+                                          role = Role.Tab,
+                                          onClick = { onSelect(index) },
+                                      )''')
+          edit(bottom, 'modifier = Modifier.size(24.dp))', 'modifier = Modifier.size(24.dp).liteIconPress(pressSource))')
+
+          # Quiet separators without changing list geometry or the selection review bar height.
+          edit(app_list, '.padding(start = 70.dp, end = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)', '.padding(start = 70.dp, end = 12.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))')
+          edit(settings, 'HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)', 'HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))')
+          print('V9.1.1 prepared: centered compact danger chip, quiet press feedback and separators')
+
           # Actual installed version and generated BuildInfo share Gradle properties.
           gradle_properties = src / 'gradle.properties'
           props = gradle_properties.read_text(encoding='utf-8')
           match = re.search(r'^version_code=(\d+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_code')
-          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 15}')
+          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 16}')
           match = re.search(r'^version_name=([^\n]+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_name')
-          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.9.1')
+          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.9.1.1')
           print('V8 UI prepared: design tokens, persistent navigation, opaque transitions, empty states and version')
 
           # Credits and build provenance. Keep original licenses and provide the modified source.
@@ -2801,7 +3009,9 @@ jobs:
           uses a continuous lazy list and grouped settings, and reduces decorative badges.
           It separates icon state by package, prioritizes visible icons, and refreshes
           metadata in one snapshot while preserving the existing safety preflight.
-          The version is marked -lite.9.1 and the upstream attribution is retained.
+          V9.1.1 aligns inline risk labels, compacts the solid warning chip, and
+          replaces default row/menu and tab ripples with small draw-only feedback.
+          The version is marked -lite.9.1.1 and the upstream attribution is retained.
           The release variant uses the upstream R8 and resource shrinking rules.
           CI uses the runner's temporary debug key if no release key is configured;
           signatures may differ between runs. Do not treat it as a production key.
