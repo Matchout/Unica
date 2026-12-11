@@ -1,0 +1,435 @@
+name: Build UniCanta Lite
+
+on:
+  workflow_dispatch:
+    inputs:
+      canta_ref:
+        description: 'Canta source branch, tag or commit'
+        default: master
+        required: true
+        type: string
+      unicanta_ref:
+        description: 'UniCanta localization branch, tag or commit'
+        default: master
+        required: true
+        type: string
+  push:
+    paths:
+      - '.github/workflows/unicanta-lite.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout workflow
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout Canta core
+        uses: actions/checkout@v4
+        with:
+          repository: samolego/Canta
+          ref: ${{ inputs.canta_ref || 'master' }}
+          path: source
+          persist-credentials: false
+
+      - name: Checkout UniCanta localization
+        uses: actions/checkout@v4
+        with:
+          repository: 303562915/unicanta
+          ref: ${{ inputs.unicanta_ref || 'master' }}
+          path: localization
+          persist-credentials: false
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Generate Lite source code and resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import copy
+          import datetime
+          import json
+          import re
+          import shutil
+          import subprocess
+          import xml.etree.ElementTree as ET
+
+          src = Path('source')
+          loc = Path('localization')
+          base = Path('composeApp/src/commonMain/kotlin/io/github/samolego/canta')
+          res = Path('composeApp/src/commonMain/composeResources')
+          files = src / res / 'files'
+          files.mkdir(parents=True, exist_ok=True)
+          appid = 'io.github.unicantalite.app'
+
+          def edit(path, old, new):
+              text = path.read_text(encoding='utf-8')
+              if text.count(old) != 1:
+                  raise RuntimeError(f'Expected exactly one match in {path}: {old[:100]!r}')
+              path.write_text(text.replace(old, new, 1), encoding='utf-8')
+
+          def replace_regex(path, pattern, new):
+              text = path.read_text(encoding='utf-8')
+              text, count = re.subn(pattern, lambda _: new, text, flags=re.M)
+              if count != 1:
+                  raise RuntimeError(f'Expected exactly one regex match in {path}: {pattern!r}')
+              path.write_text(text, encoding='utf-8')
+
+          def write(path, text):
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(text, encoding='utf-8')
+
+          def copy_required(rel):
+              target = src / rel
+              target.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(loc / rel, target)
+
+          def sha(root):
+              return subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+
+          core_sha, locale_sha = sha(src), sha(loc)
+          print('Canta commit:', core_sha)
+          print('UniCanta commit:', locale_sha)
+
+          # Independent application ID; keep the original namespace and self-protection.
+          edit(src / 'androidApp/build.gradle.kts',
+               'applicationId = "io.github.samolego.canta"',
+               f'applicationId = "{appid}"')
+          edit(src / base / 'Constants.kt',
+               'CANTA_PACKAGE_NAME = "io.github.samolego.canta"',
+               f'CANTA_PACKAGE_NAME = "{appid}"')
+
+          # Merge only translation keys understood by the upstream app.
+          # Reject incompatible printf placeholders rather than risking a crash.
+          defaults = ET.parse(src / res / 'values/strings.xml').getroot()
+          def key(node):
+              return node.tag, node.get('name')
+          def formats(node):
+              return set(re.findall(r'%(?:\d+\$)?[a-zA-Z]', ''.join(node.itertext())))
+          count = 0
+          for locale in ('values-zh-rCN', 'values-zh-rTW', 'values-zh'):
+              incoming = loc / res / locale / 'strings.xml'
+              if not incoming.is_file():
+                  continue
+              target = src / res / locale / 'strings.xml'
+              old = ET.parse(target).getroot() if target.is_file() else ET.Element('resources')
+              merged = ET.Element('resources')
+              old_by_key = {key(n): n for n in old}
+              new_by_key = {key(n): n for n in ET.parse(incoming).getroot()}
+              for default in defaults:
+                  k = key(default)
+                  node = new_by_key.get(k)
+                  if node is not None and formats(node) == formats(default):
+                      merged.append(copy.deepcopy(node))
+                      count += 1
+                  elif k in old_by_key:
+                      merged.append(copy.deepcopy(old_by_key[k]))
+              target.parent.mkdir(parents=True, exist_ok=True)
+              ET.indent(merged, space='    ')
+              ET.ElementTree(merged).write(target, encoding='utf-8', xml_declaration=True)
+          if count == 0:
+              raise RuntimeError('No compatible Chinese translations were found')
+          print('Imported translation entries:', count)
+
+          # Rename the launcher app without changing source package namespaces.
+          for path in (src / 'androidApp/src/main/res').glob('values*/strings.xml'):
+              text = path.read_text(encoding='utf-8')
+              if 'name="app_name"' in text:
+                  path.write_text(re.sub(r'(<string\s+name="app_name">).*?(</string>)',
+                                         r'\g<1>UniCanta Lite\g<2>', text, flags=re.S), encoding='utf-8')
+
+          # Bundle the UAD database and the localized package descriptions.
+          raw_db = loc / 'site/bloat/bloat_list.json'
+          db = json.loads(raw_db.read_text(encoding='utf-8'))
+          if not isinstance(db, dict) or len(db) < 100 or not all(isinstance(v, dict) for v in db.values()):
+              raise RuntimeError('Unexpected UAD database format')
+          desc = json.loads((loc / res / 'files/bloat_descriptions.json').read_text(encoding='utf-8'))
+          translations = desc['descriptions']
+          if not isinstance(translations, dict) or not translations:
+              raise RuntimeError('Unexpected localization database format')
+          translated = 0
+          for package, value in db.items():
+              text = translations.get(package)
+              if isinstance(text, str) and text.strip():
+                  value['description'] = text
+                  translated += 1
+          if translated == 0:
+              raise RuntimeError('No package descriptions were localized')
+          write(files / 'lite_bloat.json', json.dumps(db, ensure_ascii=False, separators=(',', ':')))
+          print('Bundled packages:', len(db), 'localized:', translated)
+
+          # Retain UniCanta's independent ROM detection and local safety rules.
+          for name in ('DeviceContext.kt', 'SafetyRules.kt'):
+              copy_required(base / 'util' / name)
+          copy_required(res / 'files/safety_rules.json')
+          rules = json.loads((files / 'safety_rules.json').read_text(encoding='utf-8'))
+          if not isinstance(rules.get('rules'), list) or not rules['rules']:
+              raise RuntimeError('Unexpected local safety rule format')
+
+          write(src / base / 'util/LiteDeviceProfile.kt', '''package io.github.samolego.canta.util
+
+          internal expect suspend fun liteDeviceProfile(): DeviceProfile?
+          ''')
+          platform_rel = Path('kotlin/io/github/samolego/canta/util/LiteDeviceProfile.kt')
+          write(src / 'composeApp/src/androidMain' / platform_rel, '''package io.github.samolego.canta.util
+
+          import android.os.Build
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.withContext
+
+          internal actual suspend fun liteDeviceProfile(): DeviceProfile? = withContext(Dispatchers.IO) {
+              val props = runCatching {
+                  val process = ProcessBuilder("/system/bin/getprop").redirectErrorStream(true).start()
+                  val output = process.inputStream.bufferedReader().use { it.readText() }
+                  process.waitFor()
+                  parseGetprop(output, LOCAL_PROP_KEYS)
+              }.getOrDefault(emptyMap())
+              val context = if (props.isEmpty()) DeviceContext.UNKNOWN else deviceContextOf(props)
+              DeviceProfile(
+                  brand = props["ro.product.brand"] ?: Build.BRAND,
+                  model = Build.MODEL,
+                  device = Build.DEVICE,
+                  sdk = Build.VERSION.SDK_INT,
+                  release = Build.VERSION.RELEASE,
+                  rom = context.rom,
+                  romVersion = context.romVersion,
+                  fingerprint = Build.FINGERPRINT,
+                  marketName = marketNameOf(props),
+                  romBuild = romBuildOf(props),
+              )
+          }
+          ''')
+          for platform in ('desktopMain', 'wasmJsMain'):
+              write(src / 'composeApp/src' / platform / platform_rel, '''package io.github.samolego.canta.util
+
+          internal actual suspend fun liteDeviceProfile(): DeviceProfile? = null
+          ''')
+
+          # Local-only repository. Keep the constructor contract for existing callers.
+          # Local rules may increase risk, but never downgrade the UAD risk rating.
+          write(src / base / 'data/bloat/BloatRepository.kt', '''package io.github.samolego.canta.data.bloat
+
+          import io.github.samolego.canta.data.AppBlobStorage
+          import io.github.samolego.canta.data.CantaSettings
+          import io.github.samolego.canta.data.app.AppBadgeInfo
+          import io.github.samolego.canta.generated.resources.Res
+          import io.github.samolego.canta.util.SafetyRules
+          import io.github.samolego.canta.util.SafetyStatus
+          import io.github.samolego.canta.util.liteDeviceProfile
+          import io.ktor.client.HttpClient
+          import kotlinx.serialization.json.Json
+          import kotlinx.serialization.json.JsonObject
+          import kotlinx.serialization.json.jsonObject
+          import kotlinx.serialization.json.jsonPrimitive
+
+          const val DEFAULT_BLOAT_URL = "https://raw.githubusercontent.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation/main/resources/assets/uad_lists.json"
+          const val DEFAULT_BLOAT_COMMITS_URL = "https://api.github.com/repos/Universal-Debloater-Alliance/universal-android-debloater-next-generation/commits?path=resources%2Fassets%2Fuad_lists.json"
+
+          data class BloatData(internal val description: String?, internal val badgeInfo: AppBadgeInfo?)
+
+          class BloatRepository() {
+              @Suppress("UNUSED_PARAMETER")
+              constructor(client: HttpClient, cache: AppBlobStorage, settings: CantaSettings) : this()
+
+              suspend fun load(): Map<String, BloatData> {
+                  val raw = Res.readBytes("files/lite_bloat.json").decodeToString()
+                  val data = Json.parseToJsonElement(raw).jsonObject.mapNotNull { (pkg, item) ->
+                      val entry = item as? JsonObject ?: return@mapNotNull null
+                      pkg to BloatData(
+                          description = entry["description"]?.jsonPrimitive?.content,
+                          badgeInfo = entry["removal"]?.jsonPrimitive?.content?.let { AppBadgeInfo.byNameIgnoreCaseOrNull(it) },
+                      )
+                  }.toMap().toMutableMap()
+                  val rules = SafetyRules.bundled()
+                  val profile = liteDeviceProfile()
+                  for (pkg in rules.all.map { it.pkg }.distinct()) {
+                      val verdict = rules.verdict(pkg, profile) ?: continue
+                      val previous = data[pkg]
+                      val badge = when (verdict.status) {
+                          SafetyStatus.CRITICAL -> AppBadgeInfo.UNSAFE
+                          SafetyStatus.RISKY -> if (previous?.badgeInfo == AppBadgeInfo.UNSAFE) AppBadgeInfo.UNSAFE else AppBadgeInfo.EXPERT
+                          SafetyStatus.SAFE -> continue
+                      }
+                      val warning = if (verdict.status == SafetyStatus.CRITICAL) "本地规则：关键组件，勿随意卸载" else "本地规则：存在风险，谨慎卸载"
+                      val description = listOfNotNull(previous?.description, "$warning。${verdict.why}").joinToString("\\n\\n")
+                      data[pkg] = BloatData(description, badge)
+                  }
+                  return data
+              }
+          }
+          ''')
+          deps = src / base / 'core/CantaAppDependencies.kt'
+          edit(deps, 'BloatRepository(HttpClient(), storage(StoredData.BLOAT_LIST), settings)', 'BloatRepository()')
+          edit(src / base / 'data/CantaSettings.kt', 'autoUpdateBloatList = true', 'autoUpdateBloatList = false')
+
+          # Remove controls for online database updates; show a ROM permissions entry.
+          settings = src / base / 'ui/screen/SettingsScreen.kt'
+          for widget, name in (('SwitchSettingsItem','auto_update_bloat_list'),
+                               ('SettingsTextItem','bloat_list_url'),
+                               ('SettingsTextItem','commits_url')):
+              pattern = rf'^[ \t]*{widget}\(\n[ \t]*title = stringResource\(Res\.string\.{name}\),\n(?:[^\n]*\n)*?^[ \t]*\)\n'
+              replace_regex(settings, pattern, '')
+          edit(settings, '            if (deviceUsers.size > 1) {', '''            SettingsItem(
+                          title = "应用列表权限",
+                          description = "小米、澎湃 OS 等系统可在此开启读取已安装应用权限",
+                          icon = Icons.Default.Settings,
+                          onClick = { platform.openUrl("unicanta-lite:package-list-permission") },
+                      )
+                      if (deviceUsers.size > 1) {''')
+
+          # Android-only offline policy. Manifest merger also removes library declarations.
+          manifest = src / 'androidApp/src/main/AndroidManifest.xml'
+          edit(manifest, '<uses-permission android:name="android.permission.INTERNET" />',
+               '<uses-permission android:name="android.permission.INTERNET" tools:node="remove" />\n    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />')
+          edit(manifest, '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+               '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />')
+
+          # Permission prompt on ROMs that actually declare the vendor permission.
+          activity = src / 'androidApp/src/main/java/io/github/samolego/canta/MainActivity.kt'
+          edit(activity, 'class MainActivity : FragmentActivity() {', '''class MainActivity : FragmentActivity() {
+              private val litePermission = "com.android.permission.GET_INSTALLED_APPS"
+              private val litePermissionLauncher = registerForActivityResult(
+                  androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+              ) { granted -> if (granted) recreate() }
+          ''')
+          edit(activity, '        app.platform.attachActivity(this)', '''        app.platform.attachActivity(this)
+                  val permissionExists = runCatching { packageManager.getPermissionInfo(litePermission, 0) }.isSuccess
+                  val asked = getSharedPreferences("lite_permissions", MODE_PRIVATE)
+                  if (permissionExists &&
+                      packageManager.checkPermission(litePermission, packageName) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                      !asked.getBoolean("asked", false)) {
+                      asked.edit().putBoolean("asked", true).apply()
+                      runCatching { litePermissionLauncher.launch(litePermission) }
+                  }''')
+          android_core = src / 'composeApp/src/androidMain/kotlin/io/github/samolego/canta/core'
+          edit(android_core / 'AndroidCantaPlatform.kt', '    override fun openUrl(url: String) {', '''    override fun openUrl(url: String) {
+                  if (url == "unicanta-lite:package-list-permission") {
+                      val editor = Intent("miui.intent.action.APP_PERM_EDITOR")
+                          .putExtra("extra_pkgname", context.packageName)
+                          .putExtra("packageName", context.packageName)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      val details = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                          .setData(android.net.Uri.fromParts("package", context.packageName, null))
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      for (intent in listOf(editor, details)) {
+                          if (runCatching { context.startActivity(intent) }.isSuccess) return
+                      }
+                      return
+                  }''')
+
+          # Import just the independent privileged package-list method from UniCanta.
+          ops_rel = Path('packages/src/androidMain/kotlin/io/github/samolego/canta/packages/PackageOperations.kt')
+          fork_ops = (loc / ops_rel).read_text(encoding='utf-8')
+          start = fork_ops.index('    fun privilegedInstalledPackages(): List<PackageInfo>')
+          end = fork_ops.index('\n    /**', start)
+          listing_method = fork_ops[start:end]
+          edit(src / ops_rel, 'import android.content.pm.PackageInstaller\n',
+               'import android.content.pm.PackageInstaller\nimport android.content.pm.PackageInfo\n')
+          edit(src / ops_rel, '    private fun privilegedInstaller(): IPackageInstaller =',
+               listing_method + '\n\n    private fun privilegedInstaller(): IPackageInstaller =')
+          edit(android_core / 'AndroidCantaHandler.kt', '        packages = packageManager.getAllPackages()', '''        val local = packageManager.getAllPackages()
+                  val privileged = if (isAuthorized) operations.privilegedInstalledPackages() else emptyList()
+                  val all = (privileged + local).distinctBy { it.packageName }
+                  packages = all''')
+
+          # Credits and build provenance. Keep original licenses and provide the modified source.
+          shutil.copy2(loc / 'LICENSE', src / 'LICENSE-UniCanta')
+          write(src / 'LITE-CHANGES.md', f'''# UniCanta Lite (unofficial)
+
+          Modified on {datetime.date.today().isoformat()}.
+
+          - Canta: https://github.com/samolego/Canta (commit {core_sha})
+          - UniCanta: https://github.com/303562915/unicanta (commit {locale_sha})
+          - UAD database: https://github.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation
+          - Shizuku: https://github.com/RikkaApps/Shizuku-API
+
+          This derivative keeps the upstream Canta uninstall/reinstall interface and
+          imports compatible Chinese translations, translated package descriptions,
+          local ROM-specific risk rules, and a limited package-list permission port.
+          It does not import the UniCanta community, accounts, chat, telemetry or shop.
+          The Android app is built without INTERNET permission. Database updates are
+          obtained by rebuilding this workflow. Local risk rules do not guarantee safety.
+          Original source and data licenses remain applicable; see the LICENSE files.
+          ''')
+          shutil.copy2('.github/workflows/unicanta-lite.yml', src / 'BUILD-LITE.yml')
+          print('Lite source preparation completed')
+          PY
+
+      - name: Preserve source and license files
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            https://raw.githubusercontent.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation/main/LICENSE \
+            --output source/LICENSE-UAD-GPL-3.0
+          mkdir -p output
+          # Archive the exact patched source, not the unmodified checkout.
+          tar --exclude=.git --exclude=.gradle --exclude=build -czf output/unicanta-lite-source.tar.gz -C source .
+
+      - name: Upload generated source
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniCanta-Lite-source
+          path: output/unicanta-lite-source.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Prepare Android SDK
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk=$(sed -n 's/^android-compileSdk = "\([0-9][0-9]*\)".*/\1/p' gradle/libs.versions.toml)
+          test -n "$sdk"
+          if [ ! -d "$ANDROID_HOME/platforms/android-$sdk" ]; then
+            sdkmanager "platforms;android-$sdk"
+          fi
+          chmod +x gradlew
+
+      - name: Build installable APK
+        working-directory: source
+        run: ./gradlew :androidApp:assembleDebug --stacktrace --no-daemon
+
+      - name: Prepare APK and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find source/androidApp/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -type f)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo 'Expected exactly one APK' >&2
+            exit 1
+          fi
+          cp "${apks[0]}" output/UniCanta-Lite.apk
+          aapt2=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -n 1)
+          test -n "$aapt2"
+          "$aapt2" dump permissions output/UniCanta-Lite.apk | tee output/permissions.txt
+          if grep -Eq "android\.permission\.INTERNET([']|$)" output/permissions.txt; then
+            echo 'Unexpected INTERNET permission in APK' >&2
+            exit 1
+          fi
+          "$aapt2" dump badging output/UniCanta-Lite.apk > output/badging.txt
+          grep -q "package: name='io.github.unicantalite.app'" output/badging.txt
+          (cd output && sha256sum UniCanta-Lite.apk > SHA256SUMS.txt)
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: UniCanta-Lite-APK
+          path: |
+            output/UniCanta-Lite.apk
+            output/SHA256SUMS.txt
+            output/permissions.txt
+          if-no-files-found: error
+          retention-days: 30
