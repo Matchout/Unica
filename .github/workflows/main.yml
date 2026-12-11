@@ -1,4 +1,4 @@
-name: Build UniCanta Lite V8.1
+name: Build UniCanta Lite V8.2
 
 on:
   workflow_dispatch:
@@ -1554,11 +1554,20 @@ jobs:
                       .clip(LiteShapes.card)''')
           polish_edit(settings_item, '            .alpha(if (enabled) 1f else DISABLED_ALPHA)', '            .alpha(if (enabled) 1f else DISABLED_ALPHA)\n            .then(modifier)')
           polish_edit(settings_item, 'trailing = { Switch(checked = checked, onCheckedChange = null) },', 'trailing = { LiteSwitch(checked = checked) },')
-          polish_edit(settings_item, 'modifier = Modifier.padding(end = 16.dp).size(24.dp),', 'modifier = Modifier.size(24.dp).padding(0.dp),')
-          # The leading icon needs actual spacing, not padding inside its fixed size.
+          # Use the icon modifier unique to SettingsItem, not the identical text-row tail.
+          # SettingsTextItem has a different modifier (top padding); leave that row alone.
           add_import(settings_item, 'androidx.compose.foundation.layout.Spacer')
           add_import(settings_item, 'androidx.compose.foundation.layout.width')
-          polish_edit(settings_item, '                tint = MaterialTheme.colorScheme.primary\n            )\n        }\n        Column(modifier = Modifier.weight(1f))', '                tint = MaterialTheme.colorScheme.primary\n            )\n            Spacer(Modifier.width(LiteSpacing.card))\n        }\n        Column(modifier = Modifier.weight(1f))')
+          polish_edit(settings_item, '''                modifier = Modifier.padding(end = 16.dp).size(24.dp),
+                          tint = MaterialTheme.colorScheme.primary
+                      )
+                  }
+                  Column(modifier = Modifier.weight(1f))''', '''                modifier = Modifier.size(24.dp),
+                          tint = MaterialTheme.colorScheme.primary
+                      )
+                      Spacer(Modifier.width(LiteSpacing.card))
+                  }
+                  Column(modifier = Modifier.weight(1f))''')
 
           # Menus and dialogs share the same geometry and surface palette. Do not alter actions.
           polish_edit(ui / 'component/AppBadge.kt', 'shape = RoundedCornerShape(8.dp),', 'shape = LiteShapes.tag,')
@@ -1583,11 +1592,11 @@ jobs:
           match = re.search(r'^version_code=(\d+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_code')
-          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 8}')
+          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 10}')
           match = re.search(r'^version_name=([^\n]+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_name')
-          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.8')
+          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.8.2')
           print('V8 UI prepared: design tokens, persistent navigation, opaque transitions, empty states and version')
 
           # Credits and build provenance. Keep original licenses and provide the modified source.
@@ -1612,7 +1621,8 @@ jobs:
           predictive back gestures; navigation and uninstall safety logic are unchanged.
           V8 consolidates UI design tokens, uses shared root navigation, removes whole-page
           predictive-back fading, and improves empty states and selection indicators.
-          The version is marked -lite.8 and the upstream attribution is retained.
+          V8.2 scopes the settings icon-spacing patch to the ordinary settings row.
+          The version is marked -lite.8.2 and the upstream attribution is retained.
           The release variant uses the upstream R8 and resource shrinking rules.
           CI uses the runner's temporary debug key if no release key is configured;
           signatures may differ between runs. Do not treat it as a production key.
@@ -1650,7 +1660,11 @@ jobs:
 
       - name: Build optimized release APK
         working-directory: source
-        run: ./gradlew :androidApp:assembleRelease --stacktrace --no-daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../output
+          ./gradlew :androidApp:assembleRelease --stacktrace --no-daemon --console=plain 2>&1 | tee ../output/gradle-build.log
 
       - name: Prepare APK and checksum
         shell: bash
@@ -1712,5 +1726,6 @@ jobs:
           path: |
             source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/ui/
             source/gradle.properties
+            output/gradle-build.log
           if-no-files-found: warn
           retention-days: 7
