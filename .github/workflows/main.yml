@@ -1,4 +1,4 @@
-name: Build UniCanta Lite V8.3
+name: Build UniCanta Lite V8.3.1
 
 on:
   workflow_dispatch:
@@ -131,7 +131,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          mkdir -p output
+          python3 -u - <<'PY' 2>&1 | tee output/source-preparation.log
           from pathlib import Path
           import copy
           import datetime
@@ -1667,7 +1668,7 @@ jobs:
           # The app list is no longer a horizontally animated Pager. Each root tab owns
           # its own saveable UI state, while the ViewModels and operation logic stay hoisted.
           edit(main, '    pagerState: PagerState,', '    selectedAppsType: AppsType,')
-          replace_regex(main, r'(?ms)^    // Pager state is hoisted to CantaNavigation.*?^    \}\n(?=    Scaffold\()', '')
+          replace_regex(main, r'(?ms)^    // Pager state is hoisted to CantaNavigation.*?^    \}\n(?:[ \t]*\n)*(?=    Scaffold\()', '')
           replace_regex(main, r'(?ms)^            HorizontalPager\(\n.*?^            \}\n', '''            PullToRefreshBox(
                           isRefreshing = appListViewModel.isLoading,
                           onRefresh = appListViewModel::loadApps,
@@ -1729,11 +1730,11 @@ jobs:
           match = re.search(r'^version_code=(\d+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_code')
-          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 11}')
+          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 12}')
           match = re.search(r'^version_name=([^\n]+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_name')
-          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.8.3')
+          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.8.3.1')
           print('V8 UI prepared: design tokens, persistent navigation, opaque transitions, empty states and version')
 
           # Credits and build provenance. Keep original licenses and provide the modified source.
@@ -1761,7 +1762,8 @@ jobs:
           V8.2 scopes the settings icon-spacing patch to the ordinary settings row.
           V8.3 makes the three root tabs peers, switches content immediately, and clips
           app card press feedback to the common card shape. Secondary navigation remains.
-          The version is marked -lite.8.3 and the upstream attribution is retained.
+          V8.3.1 fixes the old pager removal anchor and preserves source-preparation logs.
+          The version is marked -lite.8.3.1 and the upstream attribution is retained.
           The release variant uses the upstream R8 and resource shrinking rules.
           CI uses the runner's temporary debug key if no release key is configured;
           signatures may differ between runs. Do not treat it as a production key.
@@ -1866,5 +1868,6 @@ jobs:
             source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/ui/
             source/gradle.properties
             output/gradle-build.log
+            output/source-preparation.log
           if-no-files-found: warn
           retention-days: 7
