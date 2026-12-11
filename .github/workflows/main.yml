@@ -1,4 +1,4 @@
-name: Build Unica V9.2.3
+name: Build Unica V9.2.4
 
 on:
   workflow_dispatch:
@@ -4064,17 +4064,59 @@ jobs:
               ET.ElementTree(root).write(p, encoding='utf-8', xml_declaration=True)
           print('V9.2.3 prepared: split offline cache, verified role candidates, isolated failures, deferred refresh and restriction details')
 
+          # V9.2.4: keep pull-to-refresh presentation independent of destructive-action readiness.
+          # Short cached refreshes must not start and immediately reverse the indicator's motion.
+          # The UI-only minimum never delays package/risk loading or the safety checks.
+          for name in ('androidx.compose.runtime.LaunchedEffect', 'androidx.compose.runtime.remember',
+                       'androidx.compose.runtime.mutableStateOf', 'androidx.compose.runtime.setValue',
+                       'kotlinx.coroutines.delay', 'kotlin.time.TimeSource'):
+              add_import(main, name)
+          edit(main, """            PullToRefreshBox(
+                          isRefreshing = appListViewModel.isLoading,
+                          onRefresh = appListViewModel::loadApps,""", """            val dataRefreshing = appListViewModel.isLoading || appListViewModel.isLoadingBadges
+                      var refreshVisible by remember(appListViewModel) { mutableStateOf(dataRefreshing) }
+                      var refreshStarted by remember(appListViewModel) { mutableStateOf(TimeSource.Monotonic.markNow()) }
+                      LaunchedEffect(dataRefreshing, refreshVisible) {
+                          if (dataRefreshing) {
+                              if (!refreshVisible) {
+                                  refreshStarted = TimeSource.Monotonic.markNow()
+                                  refreshVisible = true
+                              }
+                          } else if (refreshVisible) {
+                              // Give the stock indicator time to settle after even a very fast load.
+                              val remaining = 500L - refreshStarted.elapsedNow().inWholeMilliseconds
+                              if (remaining > 0L) delay(remaining)
+                              // A new load may have begun before the effect's cancellation is delivered.
+                              if (!appListViewModel.isLoading && !appListViewModel.isLoadingBadges) {
+                                  refreshVisible = false
+                              }
+                          }
+                      }
+                      PullToRefreshBox(
+                          isRefreshing = refreshVisible,
+                          onRefresh = {
+                              if (!refreshVisible && !appListViewModel.isLoading && !appListViewModel.isLoadingBadges &&
+                                  !appListViewModel.isOperating && !appListViewModel.isChangingUser) {
+                                  // Publish the visual state at release, even if a warm load finishes
+                                  // before the next composition. The ViewModel still owns actual readiness.
+                                  refreshStarted = TimeSource.Monotonic.markNow()
+                                  refreshVisible = true
+                                  appListViewModel.loadApps()
+                              }
+                          },""")
+          print('V9.2.4 prepared: stable refresh indicator with independent minimum presentation time')
+
           # Actual installed version and generated BuildInfo share Gradle properties.
           gradle_properties = src / 'gradle.properties'
           props = gradle_properties.read_text(encoding='utf-8')
           match = re.search(r'^version_code=(\d+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_code')
-          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 21}')
+          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 22}')
           match = re.search(r'^version_name=([^\n]+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_name')
-          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.9.2.3')
+          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.9.2.4')
           print('V8 UI prepared: design tokens, persistent navigation, opaque transitions, empty states and version')
 
           # Credits and build provenance. Keep original licenses and provide the modified source.
@@ -4133,7 +4175,9 @@ jobs:
           V9.2.3 caches static data separately from device policy, verifies role candidates
           through the current-user Shizuku package service, isolates role/risk failures
           from icon loading, coalesces pending refreshes and explains disabled selection.
-          The version is marked -lite.9.2.3 and the upstream attribution is retained.
+          V9.2.4 holds the pull-to-refresh indicator independently of actual loading
+          and safety readiness, avoiding a short reversed animation on cached refresh.
+          The version is marked -lite.9.2.4 and the upstream attribution is retained.
           The release variant uses the upstream R8 and resource shrinking rules.
           CI supports optional private signing secrets; the Release APK is re-signed
           after Gradle runs. If none of the four secrets are set, a temporary test
