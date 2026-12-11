@@ -1,4 +1,4 @@
-name: Build UniCanta Lite V9
+name: Build UniCanta Lite V9.1
 
 on:
   workflow_dispatch:
@@ -2320,17 +2320,449 @@ jobs:
           print('V9 prepared: cached offline safety data, bounded icon work, batch preflight and animation placement')
 
 
+          # V9.1: approved minimal visual language and rendering/refresh improvements.
+          # The privileged operation code, preflight, authorization and build setup stay as V9.
+          bottom = ui / 'component/LiteBottomBar.kt'
+          write(bottom, '''package io.github.samolego.canta.ui.component
+
+          import androidx.compose.animation.core.FastOutSlowInEasing
+          import androidx.compose.animation.core.animateFloatAsState
+          import androidx.compose.animation.core.tween
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.selection.selectable
+          import androidx.compose.foundation.selection.selectableGroup
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.Apps
+          import androidx.compose.material.icons.filled.RestoreFromTrash
+          import androidx.compose.material.icons.filled.Settings
+          import androidx.compose.material3.Icon
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Surface
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.semantics.Role
+          import androidx.compose.ui.unit.IntOffset
+          import androidx.compose.ui.unit.dp
+          import io.github.samolego.canta.generated.resources.*
+          import io.github.samolego.canta.ui.theme.LiteShapes
+          import io.github.samolego.canta.ui.theme.LiteSpacing
+          import org.jetbrains.compose.resources.stringResource
+
+          @Composable
+          internal fun LiteBottomBar(selected: Int, onSelect: (Int) -> Unit) {
+              val colors = MaterialTheme.colorScheme
+              val position by animateFloatAsState(selected.toFloat(), tween(150, easing = FastOutSlowInEasing), label = "lite_nav_position")
+              val icons = listOf(Icons.Default.Apps, Icons.Default.RestoreFromTrash, Icons.Default.Settings)
+              val labels = listOf(stringResource(Res.string.lite_nav_apps), stringResource(Res.string.lite_nav_restore), stringResource(Res.string.settings))
+              Surface(color = colors.background) {
+                  BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding()
+                      .padding(horizontal = LiteSpacing.page, vertical = 4.dp)) {
+                      val tabWidth = maxWidth / 3
+                      Row(Modifier.fillMaxWidth().selectableGroup()) {
+                          icons.forEachIndexed { index, icon ->
+                              val active = selected == index
+                              val tint = if (active) colors.primary else colors.onSurfaceVariant
+                              Column(
+                                  Modifier.weight(1f).clip(LiteShapes.card)
+                                      .selectable(selected = active, role = Role.Tab, onClick = { onSelect(index) })
+                                      .heightIn(min = LiteSpacing.touch).padding(vertical = 6.dp, horizontal = 4.dp),
+                                  horizontalAlignment = Alignment.CenterHorizontally,
+                                  verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                              ) {
+                                  Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+                                  Text(labels[index], color = tint, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                  Spacer(Modifier.height(3.dp))
+                              }
+                          }
+                      }
+                      // Indicator is an independent placement-only animation. No full-size pill or fade.
+                      Box(Modifier.matchParentSize()) {
+                          Box(Modifier.align(Alignment.BottomStart)
+                              .offset { IntOffset((tabWidth * (position + 0.5f) - 8.dp).roundToPx(), 0) }
+                              .padding(bottom = 6.dp).size(width = 16.dp, height = 3.dp)
+                              .clip(LiteShapes.pill).background(colors.primary))
+                      }
+                  }
+              }
+          }
+          ''')
+
+          # Page titles are functional; the brand and attribution remain in Settings.
+          edit(top, '''                    Text(APP_NAME, fontSize = 25.sp, fontWeight = FontWeight.SemiBold,
+                                  color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                              Text(stringResource(if (isRestore) Res.string.lite_restore_subtitle else Res.string.lite_subtitle), style = MaterialTheme.typography.bodySmall,
+                                  color = colors.onSurfaceVariant)''', '''                    Text(stringResource(if (isRestore) Res.string.lite_nav_restore else Res.string.lite_nav_apps),
+                                  fontSize = 25.sp, fontWeight = FontWeight.SemiBold,
+                                  color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)''')
+          for state in ('focused', 'unfocused'):
+              edit(top, f'                    {state}ContainerColor = colors.surface,', f'                    {state}ContainerColor = colors.surfaceContainerHigh,')
+
+          # One visually continuous list, still lazy: only the first/last item have outer corners.
+          # Keep the nested selection callback separate from opening app details.
+          add_import(tile, 'androidx.compose.ui.graphics.Shape')
+          add_import(tile, 'io.github.samolego.canta.generated.resources.*')
+          edit(tile, '    showBorder: Boolean = isSelected,', '    showBorder: Boolean = false,')
+          edit(tile, '        alpha = 0.65f\n    ),\n) {', '        alpha = 0.65f\n    ),\n    groupShape: Shape = LiteShapes.card,\n) {')
+          edit(tile, '''    Surface(
+                  onClick = onShowDialog,
+                  modifier = modifier.fillMaxWidth(),
+                  shape = LiteShapes.card,
+                  color = if (isSelected) checkedBackgroundColor else colors.surface,
+                  border = if (showBorder) BorderStroke(1.dp, checkedColor) else null,
+              ) {
+                  Row(
+                      Modifier.fillMaxWidth().padding(start = LiteSpacing.card, end = 4.dp, top = LiteSpacing.card, bottom = LiteSpacing.card),''', '''    Surface(
+                  modifier = modifier.fillMaxWidth(),
+                  shape = groupShape,
+                  color = colors.surface,
+              ) {
+                  Row(
+                      Modifier.fillMaxWidth().clip(LiteShapes.card)
+                          .background(if (isSelected) checkedBackgroundColor else Color.Transparent)
+                          .clickable(onClick = onShowDialog)
+                          .padding(start = LiteSpacing.card, end = 4.dp, top = 9.dp, bottom = 9.dp),''')
+          edit(tile, '''                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                  appInfo.badgeInfo?.let { AppBadge(type = it) }
+                                  if (appInfo.isSystemApp) SystemBadge() else LiteUserBadge()
+                                  if (appInfo.isDisabled) DisabledBadge()
+                                  if (appInfo.packageName == CANTA_PACKAGE_NAME) CantaBadge()
+                              }''', '''                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                  val risk = appInfo.badgeInfo?.takeUnless { it == AppBadgeInfo.SYSTEM && appInfo.isSystemApp }
+                                  risk?.let { LiteInlineRisk(it) }
+                                  val kind = stringResource(if (appInfo.isSystemApp) Res.string.lite_system_app else Res.string.lite_user_app)
+                                  Text(if (risk == null) kind else "\u00b7 $kind", style = MaterialTheme.typography.labelSmall,
+                                      color = colors.onSurfaceVariant)
+                                  if (appInfo.isDisabled) Text(stringResource(Res.string.badge_disabled),
+                                      style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                  if (appInfo.packageName == CANTA_PACKAGE_NAME) CantaBadge()
+                              }''')
+          add_import(tile, 'io.github.samolego.canta.data.app.AppBadgeInfo')
+          # Full-danger labels retain their solid warning background. Other risk levels remain named,
+          # not merely color-coded, and are not reclassified by visual changes.
+          with (ui / 'component/AppBadge.kt').open('a', encoding='utf-8') as out:
+              out.write('''
+
+          @Composable
+          internal fun LiteInlineRisk(type: AppBadgeInfo) {
+              if (type == AppBadgeInfo.UNSAFE) {
+                  AppBadge(type)
+                  return
+              }
+              val colors = MaterialTheme.colorScheme
+              val dark = colors.background.luminance() < 0.5f
+              val tint = when (type) {
+                  AppBadgeInfo.RECOMMENDED -> colors.tertiary
+                  AppBadgeInfo.ADVANCED -> if (dark) Color(0xFFFFD18D) else Color(0xFF8C5000)
+                  AppBadgeInfo.EXPERT -> if (dark) Color(0xFFFFB5C0) else Color(0xFFB1243C)
+                  AppBadgeInfo.SYSTEM -> colors.onSurfaceVariant
+                  AppBadgeInfo.UNSAFE -> colors.error
+              }
+              Text("\u2022 ${liteBadgeLabel(type)}", style = MaterialTheme.typography.labelSmall,
+                  color = tint, fontWeight = FontWeight.Medium)
+          }
+          ''')
+
+          for name in ('androidx.compose.foundation.lazy.itemsIndexed', 'androidx.compose.foundation.lazy.rememberLazyListState',
+                       'androidx.compose.foundation.shape.RoundedCornerShape', 'androidx.compose.ui.graphics.RectangleShape',
+                       'androidx.compose.foundation.layout.widthIn', 'androidx.compose.material3.HorizontalDivider',
+                       'androidx.compose.runtime.snapshotFlow', 'kotlinx.coroutines.flow.distinctUntilChanged'):
+              add_import(app_list, name)
+          edit(app_list, '    var showSelectedReview by remember { mutableStateOf(false) }', '''    var showSelectedReview by remember { mutableStateOf(false) }
+              val listState = rememberLazyListState()
+              LaunchedEffect(listState, appListModel) {
+                  snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String } }
+                      .distinctUntilChanged().collect { appListModel.updateIconPriority(it) }
+              }''')
+          # Keep the old list visible during an ordinary refresh. Mutations remain disabled by V9.
+          edit(app_list, '        if (appListModel.isLoading) {', '        if (appListModel.isLoading && appListModel.apps.isEmpty()) {')
+          edit(app_list, '            if (appListModel.isLoadingBadges) {', '            if (appListModel.isLoadingBadges && !appListModel.isLoading && !appListModel.hasSafetySnapshot) {')
+          edit(app_list, 'else if (appType == AppsType.INSTALLED && !appListModel.safetyReady', 'else if (appType == AppsType.INSTALLED && !appListModel.isLoading && !appListModel.isLoadingBadges && !appListModel.safetyReady')
+          # Only cold-load shows an extra progress row; ordinary cached refresh uses pull-to-refresh.
+          # No scrolling reset when a refresh retains existing rows.
+          replace_regex(app_list, r'(?ms)^                // Adaptive columns:.*?^                \}\n(?=            \} else \{\n                LiteEmptyApps)', '''                LazyColumn(
+                              state = listState,
+                              modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 720.dp).fillMaxWidth().fillMaxHeight(),
+                              contentPadding = PaddingValues(start = LiteSpacing.page, end = LiteSpacing.page, top = 4.dp, bottom = FAB_CLEARANCE + LiteSpacing.gap),
+                          ) {
+                              itemsIndexed(appList, key = { _, app -> app.packageName }) { index, appInfo ->
+                                  val first = index == 0
+                                  val last = index == appList.lastIndex
+                                  val shape = when {
+                                      first && last -> LiteShapes.card
+                                      first -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                                      last -> RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+                                      else -> RectangleShape
+                                  }
+                                  Column {
+                                      AppTile(
+                                          modifier = Modifier.fillMaxWidth(),
+                                          appInfo = appListModel.appWithIcon(appInfo),
+                                          groupShape = shape,
+                                          isSelected = appListModel.selectedApps.contains(appInfo.packageName),
+                                          enabled = appListModel.canSelect(appInfo, appType, allowUnsafeUninstalls),
+                                          onCheckChanged = { checked ->
+                                              if (checked && appListModel.canSelect(appInfo, appType, allowUnsafeUninstalls)) {
+                                                  appListModel.selectedApps.add(appInfo.packageName)
+                                              } else if (!checked) {
+                                                  appListModel.selectedApps.remove(appInfo.packageName)
+                                              }
+                                          },
+                                          onShowDialog = { showAppDialog = appInfo },
+                                      )
+                                      if (!last) {
+                                          HorizontalDivider(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+                                              .padding(start = 70.dp, end = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                                      }
+                                  }
+                              }
+                          }
+          ''')
+          edit(app_list, 'appInfo = showAppDialog!!,', 'appInfo = appListModel.appWithIcon(showAppDialog!!),')
+          # The selected review remains a bounded dialog, with the same removal and detail actions.
+          replace_regex(app_list, r'(SelectedAppTile\(\s*appInfo = )appInfo,', 'SelectedAppTile(\n                                appInfo = appListModel.appWithIcon(appInfo),')
+
+          # Group only the root settings rows, preserving other SettingsItem uses in dialogs.
+          for name in ('androidx.compose.runtime.compositionLocalOf', 'androidx.compose.foundation.layout.heightIn'):
+              add_import(settings_item, name)
+          edit(settings_item, '''@Composable
+          fun SettingsItem(''', '''internal val LocalLiteGroupedSettings = compositionLocalOf { false }
+
+          @Composable
+          fun SettingsItem(''')
+          edit(settings_item, '''    Row(
+                  modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(horizontal = LiteSpacing.page, vertical = 4.dp)
+                      .clip(LiteShapes.card)''', '''    val grouped = LocalLiteGroupedSettings.current
+              Row(
+                  modifier = Modifier
+                      .fillMaxWidth()
+                      .then(if (grouped) Modifier else Modifier.padding(horizontal = LiteSpacing.page, vertical = 4.dp))
+                      .clip(if (grouped) LiteShapes.icon else LiteShapes.card)''')
+          edit(settings_item, '''        if (icon != null) {
+                      Icon(
+                          imageVector = icon,
+                          contentDescription = null,
+                          modifier = Modifier.size(24.dp),''', '''        if (icon != null && !grouped) {
+                      Icon(
+                          imageVector = icon,
+                          contentDescription = null,
+                          modifier = Modifier.size(24.dp),''')
+          edit(settings_item, '''            .padding(16.dp),
+                  verticalAlignment = Alignment.CenterVertically''', '''            .heightIn(min = LiteSpacing.touch)
+                      .padding(horizontal = 16.dp, vertical = 12.dp),
+                  verticalAlignment = Alignment.CenterVertically''')
+          for name in ('androidx.compose.runtime.CompositionLocalProvider', 'androidx.compose.foundation.layout.height',
+                       'androidx.compose.foundation.layout.Spacer', 'androidx.compose.ui.text.font.FontWeight',
+                       'androidx.compose.ui.unit.sp', 'io.github.samolego.canta.ui.component.LocalLiteGroupedSettings',
+                       'io.github.samolego.canta.APP_NAME', 'androidx.compose.material.icons.filled.ChevronRight',
+                       'androidx.compose.material3.Icon'):
+              add_import(settings, name)
+          edit(settings, '''                    Text(stringResource(Res.string.settings), style = MaterialTheme.typography.headlineSmall)
+                              Text(stringResource(Res.string.lite_settings_subtitle), style = MaterialTheme.typography.bodySmall,
+                                  color = MaterialTheme.colorScheme.onSurfaceVariant)''', '''                    Text(stringResource(Res.string.settings), fontSize = 25.sp, fontWeight = FontWeight.SemiBold,
+                                  color = MaterialTheme.colorScheme.onBackground)''')
+          # Preserve all existing switch/permission/user callbacks verbatim within group wrappers.
+          s = settings.read_text(encoding='utf-8')
+          start = s.index('            SettingsItem(\n                title = stringResource(Res.string.lite_permissions_title)')
+          ops_start = s.index('            SwitchSettingsItem(\n                title = stringResource(Res.string.confirm_uninstall)', start)
+          advanced_start = s.index('            SettingsItem(\n                title = stringResource(Res.string.advanced_settings)', ops_start)
+          footer_start = s.index('            Column(\n                modifier = Modifier\n                    .fillMaxWidth()\n                    .padding(16.dp),', advanced_start)
+          perm = s[start:ops_start].rstrip()
+          ops = s[ops_start:advanced_start].rstrip()
+          adv = s[advanced_start:footer_start].rstrip()
+          # Drop only the original between-group rules; use inner dividers instead.
+          old_divider = '            HorizontalDivider(modifier = Modifier.padding(horizontal = LiteSpacing.page, vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)'
+          assert ops.count(old_divider) == 1 and adv.count(old_divider) == 1
+          ops = ops.replace(old_divider, '').rstrip()
+          adv = adv.replace(old_divider, '').rstrip()
+          perm = perm.replace('                DeviceUserItem(deviceUsers, selectedUserId, onUserSelected)', '                LiteSettingsDivider()\n                DeviceUserItem(deviceUsers, selectedUserId, onUserSelected)')
+          perm = perm.replace('                onClick = { platform.openUrl("unicanta-lite:package-list-permission") },', '                onClick = { platform.openUrl("unicanta-lite:package-list-permission") },\n                trailing = { Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },')
+          for key in ('hide_success_dialog', 'require_auth_setting'):
+              anchor = '            SwitchSettingsItem(\n                title = stringResource(Res.string.' + key + '),'
+              assert ops.count(anchor) == 1
+              ops = ops.replace(anchor, '            LiteSettingsDivider()\n' + anchor)
+          adv = adv.replace('                Column {\n                    SwitchSettingsItem(', '                Column {\n                    LiteSettingsDivider()\n                    SwitchSettingsItem(')
+          def grouped_settings_block(title, body):
+              return '            LiteSettingsGroup(stringResource(Res.string.' + title + ')) {\n' + '\n'.join('    ' + line if line else '' for line in body.splitlines()) + '\n            }\n\n'
+          s = s[:start] + grouped_settings_block('lite_group_permissions', perm) + grouped_settings_block('lite_group_operations', ops) + grouped_settings_block('lite_group_other', adv) + s[footer_start:]
+          settings.write_text(s, encoding='utf-8')
+          edit(settings, '''                Text(
+                              text = stringResource(Res.string.app_version, BuildInfo.VERSION_NAME),''', '''                Text(APP_NAME, style = MaterialTheme.typography.titleMedium)
+                          Text(
+                              text = stringResource(Res.string.app_version, BuildInfo.VERSION_NAME),''')
+          with settings.open('a', encoding='utf-8') as out:
+              out.write('''
+
+          @Composable
+          private fun LiteSettingsGroup(title: String, content: @Composable () -> Unit) {
+              Column(Modifier.fillMaxWidth().padding(horizontal = LiteSpacing.page, vertical = 8.dp)) {
+                  Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.padding(start = 12.dp, bottom = 8.dp))
+                  Surface(shape = LiteShapes.card, color = MaterialTheme.colorScheme.surface) {
+                      CompositionLocalProvider(LocalLiteGroupedSettings provides true) {
+                          Column(Modifier.fillMaxWidth()) { content() }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun LiteSettingsDivider() {
+              HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+          }
+          ''')
+
+          # V9.1 state: icons are presentation data, not search/risk/selection metadata.
+          # Use the same bounded rendering API; prioritize visible keys in small groups.
+          list_vm = ui / 'viewmodel/AppListViewModel.kt'
+          for name in ('androidx.compose.runtime.mutableStateMapOf', 'androidx.compose.runtime.snapshots.Snapshot', 'kotlinx.coroutines.delay'):
+              add_import(list_vm, name)
+          edit(list_vm, '    private val _apps = mutableStateListOf<AppInfo>()', '''    private val _apps = mutableStateListOf<AppInfo>()
+              private val icons = mutableStateMapOf<String, androidx.compose.runtime.MutableState<ImageBitmap?>>()
+              private var iconPriority = emptyList<String>()
+
+              fun updateIconPriority(packages: List<String>) {
+                  iconPriority = packages.distinct()
+              }
+
+              fun appWithIcon(app: AppInfo): AppInfo {
+                  val icon = icons[app.packageName]?.value ?: app.icon
+                  return if (icon == null || icon === app.icon) app else app.withIcon(icon)
+              }''')
+          # Clear other users' metadata and icon cache at the existing guarded user-switch boundary.
+          edit(list_vm, '    var safetyReady by mutableStateOf(false)\n        private set', '    var safetyReady by mutableStateOf(false)\n        private set\n    var hasSafetySnapshot by mutableStateOf(false)\n        private set')
+          edit(list_vm, '            safetyReady = user == cantaHandler.selectedUserId', '            safetyReady = user == cantaHandler.selectedUserId\n            hasSafetySnapshot = safetyReady')
+          edit(list_vm, '''            loadJob?.cancelAndJoin()
+                      selectedApps.clear()
+                      cantaHandler.selectUser(id)''', '''            loadJob?.cancelAndJoin()
+                      Snapshot.withMutableSnapshot {
+                          selectedApps.clear()
+                          _apps.clear()
+                          icons.clear()
+                      }
+                      iconPriority = emptyList()
+                      indexByPackage = emptyMap()
+                      loadedUserId = null
+                      hasSafetySnapshot = false
+                      cantaHandler.selectUser(id)''')
+          edit(list_vm, '''            val previous = _apps.associateBy { it.packageName }
+                      val ordered = withContext(Dispatchers.Default) {
+                          all.sortedWith(compareBy<AppInfo> { it.name.lowercase() }.thenBy { it.packageName })
+                      }
+                      _apps.clear()
+                      _apps.addAll(ordered.map { app ->
+                          // Reuse only matching package versions; no second unbounded icon cache.
+                          val old = previous[app.packageName]?.takeIf { it.versionCode == app.versionCode && it.versionName == app.versionName }
+                          app.copy(icon = app.icon ?: old?.icon, bloatData = null)
+                      })
+                      indexByPackage = _apps.mapIndexed { index, app -> app.packageName to index }.toMap()
+                      selectedApps.retainAll(_apps.filter { app ->
+                          previous[app.packageName]?.let { it.isUninstalled == app.isUninstalled } != false
+                      }.map { it.packageName }.toSet())''', '''            val sameUser = loadedUserId == user
+                      val previous = if (sameUser) _apps.associateBy { it.packageName } else emptyMap()
+                      val ordered = withContext(Dispatchers.Default) {
+                          all.sortedWith(compareBy<AppInfo> { it.name.lowercase() }.thenBy { it.packageName })
+                      }
+                      // Do not reuse another user's rows or an earlier version's icon.
+                      val reusable = ordered.filter { app ->
+                          previous[app.packageName]?.let { it.versionCode == app.versionCode && it.versionName == app.versionName } == true
+                      }.map { it.packageName }.toSet()
+                      val next = ordered.map { app ->
+                          val old = previous[app.packageName]?.takeIf { app.packageName in reusable }
+                          val metadata = app.copy(icon = null, bloatData = old?.bloatData)
+                          if (old == metadata) old else metadata
+                      }
+                      Snapshot.withMutableSnapshot {
+                          (icons.keys - reusable).forEach { icons.remove(it) }
+                          ordered.forEach { app ->
+                              val slot = icons[app.packageName]
+                              if (slot == null) icons[app.packageName] = mutableStateOf<ImageBitmap?>(app.icon)
+                              else app.icon?.let { slot.value = it }
+                          }
+                          if (_apps.size == next.size && _apps.indices.all { _apps[it].packageName == next[it].packageName }) {
+                              for (i in next.indices) if (_apps[i] != next[i]) _apps[i] = next[i]
+                          } else {
+                              // Membership/order changes are one atomic snapshot, not an observable empty list.
+                              _apps.clear()
+                              _apps.addAll(next)
+                          }
+                          if (!sameUser) selectedApps.clear()
+                          else selectedApps.retainAll(next.filter { app ->
+                              app.packageName in reusable && previous[app.packageName]?.isUninstalled == app.isUninstalled
+                          }.map { it.packageName }.toSet())
+                      }
+                      indexByPackage = _apps.mapIndexed { index, app -> app.packageName to index }.toMap()''')
+          # Kotlin's nullable branch must be explicitly narrowed (old can be absent).
+          edit(list_vm, 'if (old == metadata) old else metadata', 'if (old != null && old == metadata) old else metadata')
+          edit(list_vm, 'val missing = _apps.filter { it.icon == null }.map { it.packageName }.toSet()', 'val missing = _apps.filter { icons[it.packageName]?.value == null }.map { it.packageName }.toSet()')
+          replace_regex(list_vm, r'(?ms)^    private suspend fun streamIcons\(missing: Set<String>\) \{.*?(?=^    /\*\* Confirmed immutable batch)', '''    private suspend fun streamIcons(missing: Set<String>) {
+                  val remaining = missing.toMutableSet()
+                  // Give the newly composed list a frame to report visible rows. No delay to safety loading.
+                  delay(16)
+                  while (remaining.isNotEmpty()) {
+                      val visible = iconPriority.filter { it in remaining }
+                      val batch = (if (visible.isNotEmpty()) visible.take(24) else remaining.take(24)).toSet()
+                      remaining.removeAll(batch)
+                      val chunk = mutableMapOf<String, ImageBitmap>()
+                      var lastApplied = currentTimeMillis()
+                      cantaHandler.loadIcons(batch).collect { (packageName, icon) ->
+                          if (packageName in batch) chunk[packageName] = icon
+                          if (chunk.size >= ICON_APPLY_BATCH || currentTimeMillis() - lastApplied >= ICON_APPLY_INTERVAL_MS) {
+                              applyIcons(chunk)
+                              chunk.clear()
+                              lastApplied = currentTimeMillis()
+                          }
+                      }
+                      applyIcons(chunk)
+                  }
+              }
+
+              private fun applyIcons(loaded: Map<String, ImageBitmap>) {
+                  Snapshot.withMutableSnapshot {
+                      for ((pkg, icon) in loaded) {
+                          if (pkg in indexByPackage) icons[pkg]?.let { slot -> if (slot.value == null) slot.value = icon }
+                      }
+                  }
+              }
+
+          ''')
+          # Search/filter derived state depends on metadata, not the independent icon state slots.
+          # Keep immediate search and the exact existing case-insensitive matching semantics.
+          # No debounce that would leave stale visible selection candidates.
+
+          v91_strings = {
+              'lite_system_app': ('System app', '系统应用', '系統應用程式'),
+              'lite_user_app': ('User app', '用户应用', '使用者應用程式'),
+              'lite_group_permissions': ('Permissions', '权限', '權限'),
+              'lite_group_operations': ('Operations and safety', '操作与安全', '操作與安全'),
+              'lite_group_other': ('Other', '其他', '其他'),
+          }
+          for folder, index in [('values', 0), ('values-zh', 1), ('values-zh-rCN', 1), ('values-zh-rTW', 2), ('values-zh-rHK', 2)]:
+              p = src / res / folder / 'lite_ui.xml'
+              root = ET.parse(p).getroot()
+              for name, versions in v91_strings.items():
+                  ET.SubElement(root, 'string', {'name': name}).text = versions[index]
+              ET.indent(root, space='    ')
+              ET.ElementTree(root).write(p, encoding='utf-8', xml_declaration=True)
+          print('V9.1 prepared: minimal navigation, lazy continuous rows, grouped settings, independent icons and atomic refresh')
+
           # Actual installed version and generated BuildInfo share Gradle properties.
           gradle_properties = src / 'gradle.properties'
           props = gradle_properties.read_text(encoding='utf-8')
           match = re.search(r'^version_code=(\d+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_code')
-          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 14}')
+          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 15}')
           match = re.search(r'^version_name=([^\n]+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_name')
-          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.9')
+          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.9.1')
           print('V8 UI prepared: design tokens, persistent navigation, opaque transitions, empty states and version')
 
           # Credits and build provenance. Keep original licenses and provide the modified source.
@@ -2365,7 +2797,11 @@ jobs:
           icons with bounded concurrency, avoids sorting on each icon update, and checks
           authorization, user, package state and risk before every confirmed batch.
           Local critical rules and essential package protections cannot be overridden.
-          The version is marked -lite.9 and the upstream attribution is retained.
+          V9.1 removes layered navigation backgrounds, adds a small moving indicator,
+          uses a continuous lazy list and grouped settings, and reduces decorative badges.
+          It separates icon state by package, prioritizes visible icons, and refreshes
+          metadata in one snapshot while preserving the existing safety preflight.
+          The version is marked -lite.9.1 and the upstream attribution is retained.
           The release variant uses the upstream R8 and resource shrinking rules.
           CI uses the runner's temporary debug key if no release key is configured;
           signatures may differ between runs. Do not treat it as a production key.
