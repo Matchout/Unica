@@ -1,4 +1,4 @@
-name: Build UniCanta Lite V7
+name: Build UniCanta Lite V8
 
 on:
   workflow_dispatch:
@@ -1083,6 +1083,492 @@ jobs:
           print('V7 UI prepared: system bar contrast, rounded navigation, predictive back, animated tabs and settings')
 
 
+          # V8 polish: shared design tokens, one persistent navigation bar, opaque transitions.
+          # Preserve every existing operation callback, authorization and offline database.
+
+          def add_import(path, name):
+              text = path.read_text(encoding='utf-8')
+              line = 'import ' + name
+              if line not in text.splitlines():
+                  text, count = re.subn(r'^(package [^\n]+)\n', lambda m: m[0] + '\n' + line + '\n', text, count=1, flags=re.M)
+                  if count != 1:
+                      raise RuntimeError(f'No Kotlin package declaration: {path}')
+                  path.write_text(text, encoding='utf-8')
+
+          write(ui / 'theme/LiteDesign.kt', '''package io.github.samolego.canta.ui.theme
+
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.ui.unit.dp
+
+          internal object LiteShapes {
+              val tag = RoundedCornerShape(8.dp)
+              val icon = RoundedCornerShape(12.dp)
+              val card = RoundedCornerShape(20.dp)
+              val dialogRadius = 28.dp
+              val dialog = RoundedCornerShape(dialogRadius)
+              val pill = CircleShape
+          }
+
+          internal object LiteSpacing {
+              val page = 16.dp
+              val gap = 8.dp
+              val card = 12.dp
+              val touch = 48.dp
+          }
+          ''')
+          for path in (ui / 'theme/Theme.kt', ui / 'component/CantaTopBar.kt', main, app_list, tile,
+                       ui / 'component/AppBadge.kt', settings_item, settings, nav, filters,
+                       ui / 'component/CantaDialog.kt', ui / 'menu/MoreOptionsMenu.kt'):
+              add_import(path, 'io.github.samolego.canta.ui.theme.LiteShapes')
+              add_import(path, 'io.github.samolego.canta.ui.theme.LiteSpacing')
+
+          theme = ui / 'theme/Theme.kt'
+          for old, new in (('RoundedCornerShape(8.dp)', 'LiteShapes.tag'),
+                           ('RoundedCornerShape(12.dp)', 'LiteShapes.icon'),
+                           ('RoundedCornerShape(16.dp)', 'LiteShapes.card'),
+                           ('RoundedCornerShape(22.dp)', 'LiteShapes.card'),
+                           ('RoundedCornerShape(28.dp)', 'LiteShapes.dialog')):
+              edit(theme, old, new)
+          write(ui / 'theme/Type.kt', '''package io.github.samolego.canta.ui.theme
+
+          import androidx.compose.material3.Typography
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.sp
+
+          val Typography = Typography(
+              headlineSmall = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium, fontSize = 24.sp, lineHeight = 32.sp),
+              titleLarge = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium, fontSize = 20.sp, lineHeight = 28.sp),
+              titleMedium = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 22.sp),
+              bodyLarge = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 24.sp),
+              bodyMedium = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp),
+              bodySmall = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 18.sp),
+              labelLarge = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
+              labelMedium = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
+              labelSmall = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 16.sp),
+          )
+          ''')
+
+          # Localized empty state and page labels. Add to existing V6 resource file.
+          polish_strings = {
+              'lite_restore_subtitle': ('Restore uninstalled apps', '离线应用恢复', '離線應用程式還原'),
+              'lite_search_restore': ('Search uninstalled apps', '搜索已卸载应用', '搜尋已移除的應用程式'),
+              'lite_empty_restore': ('No apps to restore', '暂无可恢复应用', '暫無可還原的應用程式'),
+              'lite_empty_restore_desc': ('Recoverable apps uninstalled for the selected user will appear here.', '当前用户已卸载且可以恢复的应用将在此显示。', '目前使用者已移除且可還原的應用程式將顯示於此。'),
+              'lite_empty_search': ('No matching apps', '没有匹配的应用', '沒有符合的應用程式'),
+              'lite_empty_search_desc': ('Try another app name or package name.', '试试其他应用名称或包名。', '試試其他應用程式名稱或套件名稱。'),
+              'lite_empty_filter': ('No apps match these filters', '没有符合筛选条件的应用', '沒有符合篩選條件的應用程式'),
+              'lite_empty_filter_desc': ('Reset filters to see more apps.', '清除筛选条件后查看更多应用。', '清除篩選條件後查看更多應用程式。'),
+              'lite_empty_auth': ('Shizuku is not authorized', '尚未获得 Shizuku 授权', '尚未取得 Shizuku 授權'),
+              'lite_empty_auth_desc': ('Start Shizuku and authorize this app, then refresh.', '启动 Shizuku 并授权本应用，然后下拉刷新。', '啟動 Shizuku 並授權本應用程式，然後下拉重新整理。'),
+              'lite_empty_apps_desc': ('Refresh the list or check app-list permissions.', '请下拉刷新，或检查应用列表权限。', '請下拉重新整理，或檢查應用程式清單權限。'),
+              'lite_clear_filters': ('Reset filters', '重置筛选', '重設篩選'),
+              'lite_settings_subtitle': ('Preferences and safety', '偏好与安全', '偏好與安全'),
+              'lite_credits': ('Based on Canta and UniCanta. LGPL-3.0.', '基于 Canta 与 UniCanta · LGPL-3.0', '基於 Canta 與 UniCanta · LGPL-3.0'),
+          }
+          for folder, index in [('values', 0), ('values-zh', 1), ('values-zh-rCN', 1), ('values-zh-rTW', 2), ('values-zh-rHK', 2)]:
+              p = src / res / folder / 'lite_ui.xml'
+              root = ET.parse(p).getroot()
+              for name, versions in polish_strings.items():
+                  ET.SubElement(root, 'string', {'name': name}).text = versions[index]
+              ET.indent(root, space='    ')
+              ET.ElementTree(root).write(p, encoding='utf-8', xml_declaration=True)
+
+          # Common visual-only selection and switch components. The parents retain semantics and actions.
+          write(ui / 'component/LiteControls.kt', '''package io.github.samolego.canta.ui.component
+
+          import androidx.compose.animation.animateColorAsState
+          import androidx.compose.animation.core.animateDpAsState
+          import androidx.compose.animation.core.tween
+          import androidx.compose.foundation.BorderStroke
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.Check
+          import androidx.compose.material3.Icon
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Surface
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.alpha
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.unit.dp
+
+          @Composable
+          internal fun LiteSelectionMark(
+              checked: Boolean,
+              enabled: Boolean = true,
+              indeterminate: Boolean = false,
+              selectedColor: Color = MaterialTheme.colorScheme.primary,
+              checkColor: Color = MaterialTheme.colorScheme.onPrimary,
+          ) {
+              val active = checked || indeterminate
+              val fill by animateColorAsState(if (active) selectedColor else Color.Transparent, tween(150), label = "lite_check_fill")
+              Surface(
+                  modifier = Modifier.size(24.dp).alpha(if (enabled) 1f else 0.35f),
+                  shape = CircleShape,
+                  color = fill,
+                  border = if (active) null else BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
+              ) {
+                  Box(contentAlignment = Alignment.Center) {
+                      if (indeterminate) {
+                          Box(Modifier.width(10.dp).height(2.dp).clip(CircleShape).background(checkColor))
+                      } else if (checked) {
+                          Icon(Icons.Default.Check, contentDescription = null, tint = checkColor, modifier = Modifier.size(16.dp))
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          internal fun LiteSwitch(checked: Boolean) {
+              val colors = MaterialTheme.colorScheme
+              val track by animateColorAsState(if (checked) colors.primary else colors.surfaceContainerHighest, tween(180), label = "lite_switch_track")
+              val offset by animateDpAsState(if (checked) 23.dp else 3.dp, tween(180), label = "lite_switch_thumb")
+              Box(Modifier.width(48.dp).height(28.dp).clip(CircleShape).background(track)) {
+                  Box(Modifier.offset(x = offset, y = 3.dp).size(22.dp).clip(CircleShape)
+                      .background(if (checked) colors.onPrimary else colors.outline))
+              }
+          }
+          ''')
+
+          # Match all application-selection marks, including the dialog checkbox and partial select-all state.
+          edit(tile, 'shape = RoundedCornerShape(20.dp),', 'shape = LiteShapes.card,')
+          text = tile.read_text(encoding='utf-8')
+          if text.count('RoundedCornerShape(13.dp)') != 2:
+              raise RuntimeError('Unexpected app icon radius occurrences')
+          tile.write_text(text.replace('RoundedCornerShape(13.dp)', 'LiteShapes.icon'), encoding='utf-8')
+          edit(tile, 'Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)', 'Modifier.fillMaxWidth().padding(start = LiteSpacing.card, end = 4.dp, top = LiteSpacing.card, bottom = LiteSpacing.card)')
+          edit(tile, 'style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,', 'style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium,')
+          edit(tile, 'modifier = Modifier.size(48.dp).toggleable', 'modifier = Modifier.size(LiteSpacing.touch).clip(CircleShape).toggleable')
+          replace_regex(tile, r'(?s)                Surface\(\n\s*modifier = Modifier.size\(24.dp\).alpha\(if \(enabled\) 1f else 0.35f\),.*?\n                \}', '''                LiteSelectionMark(
+                              checked = isSelected,
+                              enabled = enabled,
+                              selectedColor = checkedColor,
+                              checkColor = if (checkedColor == colors.error) colors.onError else colors.onPrimary,
+                          )''')
+          # CheckboxRow is shared by select-all and the factory reset confirmation. Keep its callback contract.
+          checkbox = ui / 'component/CheckboxRow.kt'
+          add_import(checkbox, 'androidx.compose.foundation.layout.Box')
+          add_import(checkbox, 'androidx.compose.foundation.layout.size')
+          add_import(checkbox, 'androidx.compose.foundation.selection.triStateToggleable')
+          add_import(checkbox, 'androidx.compose.ui.state.ToggleableState')
+          add_import(checkbox, 'androidx.compose.ui.draw.clip')
+          add_import(checkbox, 'io.github.samolego.canta.ui.theme.LiteShapes')
+          add_import(checkbox, 'io.github.samolego.canta.ui.theme.LiteSpacing')
+          edit(checkbox, '    textStyle: TextStyle = MaterialTheme.typography.bodyMedium,', '    textStyle: TextStyle = MaterialTheme.typography.bodyMedium,\n    indeterminate: Boolean = false,')
+          edit(checkbox, '''            .toggleable(
+                          value = checked,
+                          enabled = enabled,
+                          role = Role.Checkbox,
+                          onValueChange = onCheckedChange,
+                      )''', '''            .clip(LiteShapes.card)
+                      .triStateToggleable(
+                          state = if (indeterminate) ToggleableState.Indeterminate else if (checked) ToggleableState.On else ToggleableState.Off,
+                          enabled = enabled,
+                          role = Role.Checkbox,
+                          onClick = { onCheckedChange(!checked) },
+                      )''')
+          replace_regex(checkbox, r'(?s)        Checkbox\(\n.*?\n        \)', '''        Box(Modifier.size(LiteSpacing.touch), contentAlignment = Alignment.Center) {
+                      LiteSelectionMark(checked = checked, enabled = enabled, indeterminate = indeterminate)
+                  }''')
+
+          # Empty states, align select all with the app cards and preserve original selection scope.
+          for name in ('androidx.compose.foundation.background', 'androidx.compose.foundation.shape.CircleShape',
+                       'androidx.compose.material.icons.Icons', 'androidx.compose.material.icons.filled.Apps',
+                       'androidx.compose.material.icons.filled.RestoreFromTrash', 'androidx.compose.material.icons.filled.Search',
+                       'androidx.compose.material.icons.filled.Lock', 'androidx.compose.material3.Icon',
+                       'androidx.compose.material3.TextButton', 'androidx.compose.ui.draw.clip',
+                       'androidx.compose.ui.text.style.TextAlign', 'io.github.samolego.canta.data.app.Filter',
+                       'io.github.samolego.canta.generated.resources.*'):
+              add_import(app_list, name)
+          edit(app_list, 'modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),', 'modifier = Modifier.padding(horizontal = LiteSpacing.page, vertical = 4.dp),')
+          edit(app_list, '''            if (appType == AppsType.UNINSTALLED ||
+                          enableSelectAll &&
+                          appListModel.selectedFilter.badgeInfo ==
+                          AppBadgeInfo.RECOMMENDED
+                      ) {''', '''            if (appList.isNotEmpty() && (appType == AppsType.UNINSTALLED ||
+                          enableSelectAll && appListModel.selectedFilter.badgeInfo == AppBadgeInfo.RECOMMENDED)
+                      ) {''')
+          edit(app_list, '                            visiblePackages.all { it in appListModel.selectedApps },', '''                            visiblePackages.all { it in appListModel.selectedApps },
+                              indeterminate = visiblePackages.any { it in appListModel.selectedApps } &&
+                                      !visiblePackages.all { it in appListModel.selectedApps },''')
+          edit(app_list, 'contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),', 'contentPadding = PaddingValues(start = LiteSpacing.page, end = LiteSpacing.page, top = 4.dp, bottom = LiteSpacing.gap),')
+          edit(app_list, 'verticalArrangement = Arrangement.spacedBy(6.dp),', 'verticalArrangement = Arrangement.spacedBy(LiteSpacing.gap),')
+          edit(app_list, '''                Box(
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .fillMaxHeight(),
+                              contentAlignment = Alignment.Center
+                          ) { Text(stringResource(Res.string.no_apps_found)) }''', '''                LiteEmptyApps(appType, appListModel, handler)''')
+          edit(app_list, '''fun SelectAllOption(
+              checked: Boolean,
+              onCheckedChange: (Boolean) -> Unit,
+          )''', '''fun SelectAllOption(
+              checked: Boolean,
+              onCheckedChange: (Boolean) -> Unit,
+              indeterminate: Boolean = false,
+          )''')
+          edit(app_list, '        modifier = Modifier.padding(horizontal = 16.dp),\n        textStyle = MaterialTheme.typography.bodyLarge,', '        modifier = Modifier.padding(start = LiteSpacing.page + LiteSpacing.card, end = LiteSpacing.page + 4.dp),\n        textStyle = MaterialTheme.typography.bodyMedium,\n        indeterminate = indeterminate,')
+          with app_list.open('a', encoding='utf-8') as out:
+              out.write('''
+
+          @Composable
+          private fun LiteEmptyApps(appType: AppsType, model: AppListViewModel, handler: CantaHandler) {
+              val restore = appType == AppsType.UNINSTALLED
+              val searching = model.searchQuery.isNotBlank()
+              val filtered = model.apps.any(appType::matches) && (model.selectedFilter != Filter.any || model.onlySystem)
+              val needsAuth = !handler.isAuthorized && (restore || model.apps.isEmpty())
+              val title = when {
+                  searching -> Res.string.lite_empty_search
+                  filtered -> Res.string.lite_empty_filter
+                  needsAuth -> Res.string.lite_empty_auth
+                  restore -> Res.string.lite_empty_restore
+                  else -> Res.string.no_apps_found
+              }
+              val subtitle = when {
+                  searching -> Res.string.lite_empty_search_desc
+                  filtered -> Res.string.lite_empty_filter_desc
+                  needsAuth -> Res.string.lite_empty_auth_desc
+                  restore -> Res.string.lite_empty_restore_desc
+                  else -> Res.string.lite_empty_apps_desc
+              }
+              val icon = when {
+                  searching || filtered -> Icons.Default.Search
+                  needsAuth -> Icons.Default.Lock
+                  restore -> Icons.Default.RestoreFromTrash
+                  else -> Icons.Default.Apps
+              }
+              val colors = MaterialTheme.colorScheme
+              Box(Modifier.fillMaxSize().padding(horizontal = 32.dp), contentAlignment = Alignment.Center) {
+                  Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(LiteSpacing.gap)) {
+                      Box(Modifier.size(72.dp).clip(CircleShape).background(colors.surfaceVariant), contentAlignment = Alignment.Center) {
+                          Icon(icon, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(32.dp))
+                      }
+                      Text(stringResource(title), style = MaterialTheme.typography.titleMedium, color = colors.onSurface, textAlign = TextAlign.Center)
+                      Text(stringResource(subtitle), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                      if (searching || filtered) {
+                          TextButton(onClick = {
+                              model.searchQuery = ""
+                              if (filtered) {
+                                  model.selectedFilter = Filter.any
+                                  model.onlySystem = false
+                              }
+                          }) { Text(stringResource(if (filtered) Res.string.lite_clear_filters else Res.string.clear_search)) }
+                      }
+                  }
+              }
+          }
+          ''')
+
+          # Consistent title and search field, show filter accent only when the defaults are changed.
+          top = ui / 'component/CantaTopBar.kt'
+          add_import(top, 'io.github.samolego.canta.data.app.Filter')
+          edit(top, '    appListViewModel: AppListViewModel,\n) {', '    appListViewModel: AppListViewModel,\n    isRestore: Boolean = false,\n) {')
+          edit(top, 'padding(horizontal = 16.dp, vertical = 6.dp)', 'padding(horizontal = LiteSpacing.page, vertical = 6.dp)')
+          edit(top, 'fontSize = 25.sp, fontWeight = FontWeight.Bold,', 'fontSize = 25.sp, fontWeight = FontWeight.SemiBold,')
+          edit(top, 'Text(stringResource(Res.string.lite_subtitle),', 'Text(stringResource(if (isRestore) Res.string.lite_restore_subtitle else Res.string.lite_subtitle),')
+          edit(top, 'Icon(Icons.Default.FilterAlt, stringResource(Res.string.filter), tint = colors.primary)', '''Icon(Icons.Default.FilterAlt, stringResource(Res.string.filter),
+                                      tint = if (appListViewModel.selectedFilter != Filter.any || !appListViewModel.onlySystem) colors.primary else colors.onSurfaceVariant)''')
+          edit(top, 'Spacer(Modifier.height(10.dp))', 'Spacer(Modifier.height(LiteSpacing.gap))')
+          edit(top, 'shape = RoundedCornerShape(24.dp),', 'shape = LiteShapes.pill,')
+          edit(top, 'placeholder = { Text(stringResource(Res.string.search_apps)) },', 'placeholder = { Text(stringResource(if (isRestore) Res.string.lite_search_restore else Res.string.search_apps)) },')
+          edit(main, '                appListViewModel = appListViewModel,\n            )', '                appListViewModel = appListViewModel,\n                isRestore = selectedAppsType == AppsType.UNINSTALLED,\n            )')
+          edit(main, '        bottomBar = { AppsTabs(pagerState, navigateToPage) },\n', '')
+          edit(main, 'shape = RoundedCornerShape(20.dp),', 'shape = LiteShapes.card,')
+          replace_regex(main, r'(?s)@Composable\nprivate fun AppsTabs\(pagerState: PagerState, navigateToPage: \(String\) -> Unit\) \{.*?(?=/\*\* Renders)', '')
+
+          # Single persistent three-tab navigation surface. Slide one opaque indicator, not three fades.
+          write(ui / 'component/LiteBottomBar.kt', '''package io.github.samolego.canta.ui.component
+
+          import androidx.compose.animation.animateColorAsState
+          import androidx.compose.animation.core.animateFloatAsState
+          import androidx.compose.animation.core.FastOutSlowInEasing
+          import androidx.compose.animation.core.tween
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.selection.selectable
+          import androidx.compose.foundation.selection.selectableGroup
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.Apps
+          import androidx.compose.material.icons.filled.RestoreFromTrash
+          import androidx.compose.material.icons.filled.Settings
+          import androidx.compose.material3.Icon
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Surface
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.semantics.Role
+          import androidx.compose.ui.unit.dp
+          import io.github.samolego.canta.generated.resources.*
+          import io.github.samolego.canta.ui.theme.LiteShapes
+          import io.github.samolego.canta.ui.theme.LiteSpacing
+          import org.jetbrains.compose.resources.stringResource
+
+          @Composable
+          internal fun LiteBottomBar(selected: Int, onSelect: (Int) -> Unit) {
+              val colors = MaterialTheme.colorScheme
+              val position by animateFloatAsState(selected.toFloat(), tween(240, easing = FastOutSlowInEasing), label = "lite_nav_position")
+              val icons = listOf(Icons.Default.Apps, Icons.Default.RestoreFromTrash, Icons.Default.Settings)
+              val labels = listOf(stringResource(Res.string.lite_nav_apps), stringResource(Res.string.lite_nav_restore), stringResource(Res.string.settings))
+              Surface(color = colors.background) {
+                  BoxWithConstraints(
+                      Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = LiteSpacing.page, vertical = 6.dp)
+                          .clip(LiteShapes.pill).background(colors.surface).padding(4.dp),
+                  ) {
+                      val tabWidth = maxWidth / 3
+                      // Match the measured row height, including large system font sizes.
+                      Box(Modifier.matchParentSize()) {
+                          Box(Modifier.offset(x = tabWidth * position).width(tabWidth).fillMaxHeight()
+                              .clip(LiteShapes.pill).background(colors.primaryContainer))
+                      }
+                      Row(Modifier.fillMaxWidth().selectableGroup()) {
+                          icons.forEachIndexed { index, icon ->
+                              val active = selected == index
+                              val tint by animateColorAsState(if (active) colors.primary else colors.onSurfaceVariant, tween(180), label = "lite_nav_tint")
+                              Column(
+                                  Modifier.weight(1f).clip(LiteShapes.pill)
+                                      .selectable(selected = active, role = Role.Tab, onClick = { onSelect(index) })
+                                      .heightIn(min = 48.dp).padding(vertical = 7.dp, horizontal = 4.dp),
+                                  horizontalAlignment = Alignment.CenterHorizontally,
+                                  verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                              ) {
+                                  Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                                  Text(labels[index], color = tint, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+          ''')
+          # Use NavHost's existing back stack; the bar is outside its moving viewport.
+          for name in ('androidx.compose.foundation.layout.*', 'androidx.compose.ui.draw.clipToBounds',
+                       'androidx.navigation.compose.currentBackStackEntryAsState', 'io.github.samolego.canta.data.app.Filter',
+                       'io.github.samolego.canta.ui.component.LiteBottomBar'):
+              add_import(nav, name)
+          edit(nav, '    val selectedAppsType = AppsType.entries[pagerState.currentPage]', '''    val selectedAppsType = AppsType.entries[pagerState.currentPage]
+              val currentEntry by navController.currentBackStackEntryAsState()
+              val currentRoute = currentEntry?.destination?.route ?: Screen.Main.route
+              val showRootTabs = currentRoute == Screen.Main.route || currentRoute == Screen.Settings.route
+              val selectedRootTab = if (currentRoute == Screen.Settings.route) 2 else pagerState.currentPage''')
+          edit(nav, '    Box(modifier = Modifier.fillMaxSize()) {\n        NavHost(', '    Box(modifier = Modifier.fillMaxSize()) {\n        Column(Modifier.fillMaxSize()) {\n        NavHost(')
+          edit(nav, '            modifier = Modifier.fillMaxSize(),\n            enterTransition = {', '            modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),\n            enterTransition = {')
+          edit(nav, ') + fadeOut(animationSpec = tween(100, delayMillis = 220, easing = LinearEasing))', ')')
+          edit(nav, 'if (state == EnterExitState.Visible) 0.dp else 28.dp', 'if (state == EnterExitState.Visible) 0.dp else LiteShapes.dialogRadius')
+          edit(nav, '''        }
+                  SnackbarHost(''', '''        }
+                      if (showRootTabs) {
+                          LiteBottomBar(selected = selectedRootTab, onSelect = { index ->
+                              if (index == 2) {
+                                  if (currentRoute != Screen.Settings.route) {
+                                      navController.navigate(Screen.Settings.route) { launchSingleTop = true }
+                                  }
+                              } else {
+                                  if (currentRoute == Screen.Settings.route) {
+                                      // MainScreen's tab observer may not be composed during navigation.
+                                      // Explicitly clear old-tab selection before changing tab here.
+                                      if (pagerState.currentPage != index) {
+                                          appListViewModel.selectedFilter = Filter.any
+                                          appListViewModel.selectedApps.clear()
+                                      }
+                                      navController.popBackStack(Screen.Main.route, inclusive = false)
+                                  }
+                                  coroutineScope.launch {
+                                      if (pagerState.currentPage != index) {
+                                          pagerState.animateScrollToPage(index, animationSpec = tween(280, easing = FastOutSlowInEasing))
+                                      }
+                                  }
+                              }
+                          })
+                      }
+                  }
+                  SnackbarHost(''')
+          edit(nav, 'modifier = Modifier.align(Alignment.BottomCenter),', 'modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (showRootTabs) 76.dp else 0.dp).navigationBarsPadding(),')
+
+          # Settings: same page inset, card radius, clipped row interactions and custom switch.
+          for name in ('androidx.compose.foundation.layout.WindowInsets', 'androidx.compose.foundation.layout.statusBarsPadding',
+                       'androidx.compose.material3.Surface', 'io.github.samolego.canta.generated.resources.*'):
+              add_import(settings, name)
+          edit(settings, '''        topBar = {
+                      ScreenTopBar(onNavigateBack = onNavigateBack, title = { Text(stringResource(Res.string.settings)) })
+                  }''', '''        topBar = {
+                      Surface(color = MaterialTheme.colorScheme.background) {
+                          Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = LiteSpacing.page, vertical = 12.dp)) {
+                              Text(stringResource(Res.string.settings), style = MaterialTheme.typography.headlineSmall)
+                              Text(stringResource(Res.string.lite_settings_subtitle), style = MaterialTheme.typography.bodySmall,
+                                  color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          }
+                      }
+                  },
+                  contentWindowInsets = WindowInsets(0, 0, 0, 0)''')
+          edit(settings, 'HorizontalDivider(modifier = Modifier.padding(16.dp))', 'HorizontalDivider(modifier = Modifier.padding(horizontal = LiteSpacing.page, vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)')
+          edit(settings, 'HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))', 'HorizontalDivider(modifier = Modifier.padding(horizontal = LiteSpacing.page, vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)')
+          edit(settings, '                Text(\n                    text = CANTA_WEBSITE,', '''                Text(stringResource(Res.string.lite_credits), style = MaterialTheme.typography.bodySmall,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                          Text(
+                              text = CANTA_WEBSITE,''')
+          edit(settings, '''                    modifier = Modifier.clickable { platform.openUrl(CANTA_WEBSITE) }
+                          )''', '''                    modifier = Modifier.clickable { platform.openUrl(CANTA_WEBSITE) }
+                          )
+                          Text("https://github.com/303562915/unicanta", style = MaterialTheme.typography.bodySmall,
+                              color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center,
+                              modifier = Modifier.clickable { platform.openUrl("https://github.com/303562915/unicanta") })''')
+          edit(settings_item, '''        modifier = modifier
+                      .fillMaxWidth()
+                      .padding(horizontal = 12.dp, vertical = 3.dp)
+                      .clip(RoundedCornerShape(18.dp))''', '''        modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(horizontal = LiteSpacing.page, vertical = 4.dp)
+                      .clip(LiteShapes.card)''')
+          edit(settings_item, '            .alpha(if (enabled) 1f else DISABLED_ALPHA)', '            .alpha(if (enabled) 1f else DISABLED_ALPHA)\n            .then(modifier)')
+          edit(settings_item, 'trailing = { Switch(checked = checked, onCheckedChange = null) },', 'trailing = { LiteSwitch(checked = checked) },')
+          edit(settings_item, 'modifier = Modifier.padding(end = 16.dp).size(24.dp),', 'modifier = Modifier.size(24.dp).padding(0.dp),')
+          # The leading icon needs actual spacing, not padding inside its fixed size.
+          add_import(settings_item, 'androidx.compose.foundation.layout.Spacer')
+          add_import(settings_item, 'androidx.compose.foundation.layout.width')
+          edit(settings_item, '                tint = MaterialTheme.colorScheme.primary\n            )\n        }\n        Column(modifier = Modifier.weight(1f))', '                tint = MaterialTheme.colorScheme.primary\n            )\n            Spacer(Modifier.width(LiteSpacing.card))\n        }\n        Column(modifier = Modifier.weight(1f))')
+
+          # Menus and dialogs share the same geometry and surface palette. Do not alter actions.
+          edit(ui / 'component/AppBadge.kt', 'shape = RoundedCornerShape(8.dp),', 'shape = LiteShapes.tag,')
+          edit(ui / 'component/CantaDialog.kt', 'Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer)', 'Surface(shape = LiteShapes.dialog, color = MaterialTheme.colorScheme.surface)')
+          edit(filters, 'modifier = Modifier.width(220.dp)', 'modifier = Modifier.width(220.dp),\n            shape = LiteShapes.card,\n            containerColor = MaterialTheme.colorScheme.surface')
+          edit(filters, 'shape = RoundedCornerShape(8.dp)', 'shape = LiteShapes.icon')
+          add_import(ui / 'menu/MoreOptionsMenu.kt', 'androidx.compose.material3.MaterialTheme')
+          edit(ui / 'menu/MoreOptionsMenu.kt', 'modifier = Modifier.width(200.dp)', 'modifier = Modifier.width(220.dp),\n            shape = LiteShapes.card,\n            containerColor = MaterialTheme.colorScheme.surface')
+          # Keep the native filter action on its row, using the same round visual mark.
+          add_import(filters, 'io.github.samolego.canta.ui.component.LiteSelectionMark')
+          edit(filters, '''                    Checkbox(
+                                      checked = appListViewModel.onlySystem,
+                                      onCheckedChange = toggleSystem,
+                              )''', '''                    LiteSelectionMark(checked = appListViewModel.onlySystem)''')
+          # Shape clip precedes click indication so ripple never spills beyond rounded menu rows.
+          add_import(filters, 'androidx.compose.ui.draw.clip')
+          edit(filters, '                            .clickable(onClick = onClick),', '                            .clip(LiteShapes.icon)\n                            .clickable(onClick = onClick),')
+
+          # Actual installed version and generated BuildInfo share Gradle properties.
+          gradle_properties = src / 'gradle.properties'
+          props = gradle_properties.read_text(encoding='utf-8')
+          match = re.search(r'^version_code=(\d+)$', props, re.M)
+          if match is None:
+              raise RuntimeError('Missing upstream version_code')
+          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 8}')
+          match = re.search(r'^version_name=([^\n]+)$', props, re.M)
+          if match is None:
+              raise RuntimeError('Missing upstream version_name')
+          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.8')
+          print('V8 UI prepared: design tokens, persistent navigation, opaque transitions, empty states and version')
+
           # Credits and build provenance. Keep original licenses and provide the modified source.
           shutil.copy2(loc / 'LICENSE', src / 'LICENSE-UniCanta')
           write(src / 'LITE-CHANGES.md', f'''# UniCanta Lite (unofficial)
@@ -1103,6 +1589,9 @@ jobs:
           V6 introduces a HyperOS-inspired Compose UI (not the MIUIX library).
           V7 adds contrast-aware system bars and rounded page transitions, including
           predictive back gestures; navigation and uninstall safety logic are unchanged.
+          V8 consolidates UI design tokens, uses shared root navigation, removes whole-page
+          predictive-back fading, and improves empty states and selection indicators.
+          The version is marked -lite.8 and the upstream attribution is retained.
           The release variant uses the upstream R8 and resource shrinking rules.
           CI uses the runner's temporary debug key if no release key is configured;
           signatures may differ between runs. Do not treat it as a production key.
