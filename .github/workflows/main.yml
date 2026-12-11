@@ -5,17 +5,18 @@ on:
     inputs:
       canta_ref:
         description: 'Canta source branch, tag or commit'
-        default: master
+        default: 'bbebcda963ac0eb416ef37c89038612317f5c12f'
         required: true
         type: string
       unicanta_ref:
         description: 'UniCanta localization branch, tag or commit'
-        default: master
+        default: 'a508edc0abbb5fc9879a32830d55179ed8465751'
         required: true
         type: string
   push:
     paths:
-      - '.github/workflows/unicanta-lite.yml'
+      - '.github/workflows/*.yml'
+      - '.github/workflows/*.yaml'
 
 permissions:
   contents: read
@@ -34,7 +35,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: samolego/Canta
-          ref: ${{ inputs.canta_ref || 'master' }}
+          ref: ${{ inputs.canta_ref || 'bbebcda963ac0eb416ef37c89038612317f5c12f' }}
           path: source
           persist-credentials: false
 
@@ -42,7 +43,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: 303562915/unicanta
-          ref: ${{ inputs.unicanta_ref || 'master' }}
+          ref: ${{ inputs.unicanta_ref || 'a508edc0abbb5fc9879a32830d55179ed8465751' }}
           path: localization
           persist-credentials: false
 
@@ -61,6 +62,7 @@ jobs:
           import copy
           import datetime
           import json
+          import os
           import re
           import shutil
           import subprocess
@@ -363,7 +365,14 @@ jobs:
           obtained by rebuilding this workflow. Local risk rules do not guarantee safety.
           Original source and data licenses remain applicable; see the LICENSE files.
           ''')
-          shutil.copy2('.github/workflows/unicanta-lite.yml', src / 'BUILD-LITE.yml')
+          # Resolve the actual workflow filename, including renamed .yml/.yaml files.
+          workflow_ref = os.environ.get('GITHUB_WORKFLOW_REF', '')
+          workflow_path = workflow_ref.split('@', 1)[0].split('/', 2)
+          workflow_file = Path(os.environ.get('GITHUB_WORKSPACE', '.')) / workflow_path[2] if len(workflow_path) == 3 else None
+          if workflow_file is not None and workflow_file.is_file():
+              shutil.copy2(workflow_file, src / 'BUILD-LITE.yml')
+          else:
+              print('::warning::Workflow file not found; continuing with the generated source archive.')
           print('Lite source preparation completed')
           PY
 
