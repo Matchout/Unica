@@ -1,22 +1,18 @@
-name: Build UniCanta Lite V9.1.1
+name: Build Unica V9.2
 
 on:
   workflow_dispatch:
     inputs:
-      canta_ref:
-        description: 'Canta source branch, tag or commit'
-        default: 'bbebcda963ac0eb416ef37c89038612317f5c12f'
-        required: true
-        type: string
-      unicanta_ref:
-        description: 'UniCanta localization branch, tag or commit'
-        default: 'a508edc0abbb5fc9879a32830d55179ed8465751'
-        required: true
-        type: string
-  push:
-    paths:
-      - '.github/workflows/*.yml'
-      - '.github/workflows/*.yaml'
+      require_fixed_signature:
+        description: 'Fail if the private signing key is not configured'
+        type: boolean
+        required: false
+        default: false
+
+# Manual-only, so unrelated workflow changes cannot trigger a release build.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -35,7 +31,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: samolego/Canta
-          ref: ${{ inputs.canta_ref || 'bbebcda963ac0eb416ef37c89038612317f5c12f' }}
+          ref: 'bbebcda963ac0eb416ef37c89038612317f5c12f'
           path: source
           persist-credentials: false
 
@@ -43,7 +39,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: 303562915/unicanta
-          ref: ${{ inputs.unicanta_ref || 'a508edc0abbb5fc9879a32830d55179ed8465751' }}
+          ref: 'a508edc0abbb5fc9879a32830d55179ed8465751'
           path: localization
           persist-credentials: false
 
@@ -52,6 +48,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+
+      - name: Setup Gradle dependency and build cache
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Setup Android SDK command-line tools
         uses: android-actions/setup-android@v4.0.4
@@ -232,7 +231,7 @@ jobs:
               text = path.read_text(encoding='utf-8')
               if 'name="app_name"' in text:
                   path.write_text(re.sub(r'(<string\s+name="app_name">).*?(</string>)',
-                                         r'\g<1>UniCanta Lite\g<2>', text, flags=re.S), encoding='utf-8')
+                                         r'\g<1>Unica\g<2>', text, flags=re.S), encoding='utf-8')
 
           # Bundle the UAD database and the localized package descriptions.
           raw_db = loc / 'site/bloat/bloat_list.json'
@@ -430,7 +429,7 @@ jobs:
 
           # V6 UI layer: no new libraries, no change to the uninstall/reinstall engine.
           ui = src / base / 'ui'
-          edit(src / base / 'Constants.kt', 'const val APP_NAME = "Canta"', 'const val APP_NAME = "UniCanta Lite"')
+          edit(src / base / 'Constants.kt', 'const val APP_NAME = "Canta"', 'const val APP_NAME = "Unica"')
 
           # New UI strings, with English fallback and Simplified/Traditional Chinese.
           # Each key is independent of the upstream resource catalog.
@@ -2960,22 +2959,382 @@ jobs:
           edit(settings, 'HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)', 'HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))')
           print('V9.1.1 prepared: centered compact danger chip, quiet press feedback and separators')
 
+          # V9.1.2: Unica branding and contiguous selection runs. No operation/data changes.
+          # Keep the Canta/UniCanta credits, preset compatibility, package ID and namespaces.
+          # Replace display text only in named resources, not arbitrary code, URLs or licenses.
+          brand_keys = (
+              'app_name', 'helper_notice', 'device_android_too_old', 'helper_unavailable',
+              'unconfirmed_packages', 'canta_description', 'cannot_uninstall_canta',
+              'grant_shizuku_permission_to_canta', 'shizuku_requirement_description',
+              'device_user_description', 'select_device_description', 'webusb_not_supported_description',
+          )
+          brand_pattern = re.compile(r'(?<![A-Za-z0-9_./-])(?:UniCanta Lite|UniCanta|Canta)(?![A-Za-z0-9_./-])')
+          brand_tag = re.compile(r'(<string\b[^>]*\bname\s*=\s*"(?:' + '|'.join(brand_keys) + r')"[^>]*>)(.*?)(</string>)', re.S)
+          brand_count = 0
+          for path in (src / res).glob('values*/*.xml'):
+              text = path.read_text(encoding='utf-8')
+              def rename_display(match):
+                  return match[1] + brand_pattern.sub('Unica', match[2]) + match[3]
+              updated = brand_tag.sub(rename_display, text)
+              if updated != text:
+                  ET.fromstring(updated)
+                  path.write_text(updated, encoding='utf-8')
+                  brand_count += 1
+          print('Unica display resources updated:', brand_count)
+
+          # The outer groupShape belongs to the continuous list. The selectionShape belongs
+          # only to the highlight, with square joining corners and rounded exposed ends.
+          # Defaults preserve the separate SelectedAppTile review and all existing callers.
+          edit(tile, '    groupShape: Shape = LiteShapes.card,\n) {',
+               '    groupShape: Shape = LiteShapes.card,\n    selectionShape: Shape = LiteShapes.card,\n) {')
+          edit(tile, 'Modifier.fillMaxWidth().clip(LiteShapes.card)\n                .background(if (isSelected) checkedBackgroundColor else Color.Transparent)',
+               'Modifier.fillMaxWidth().clip(selectionShape)\n                .background(if (isSelected) checkedBackgroundColor else Color.Transparent)')
+          add_import(app_list, 'androidx.compose.ui.graphics.Color')
+          # Only look at immediate neighbors in the visible filtered list; a hidden selected
+          # package must not bridge a visible gap. Reads are local to each lazy item.
+          edit(app_list, '                        val last = index == appList.lastIndex\n                        val shape = when {', '''                        val last = index == appList.lastIndex
+                                  val selected = appInfo.packageName in appListModel.selectedApps
+                                  val joinsPrevious = selected && index > 0 &&
+                                      appList[index - 1].packageName in appListModel.selectedApps
+                                  val joinsNext = selected && !last &&
+                                      appList[index + 1].packageName in appListModel.selectedApps
+                                  val selectionShape = if (!selected) LiteShapes.card else when {
+                                      joinsPrevious && joinsNext -> RectangleShape
+                                      joinsPrevious -> RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+                                      joinsNext -> RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+                                      else -> LiteShapes.icon
+                                  }
+                                  val colors = MaterialTheme.colorScheme
+                                  val selectionColor = colors.primaryContainer.copy(alpha = 0.65f)
+                                  val shape = when {''')
+          edit(app_list, '                                groupShape = shape,\n                                isSelected = appListModel.selectedApps.contains(appInfo.packageName),', '''                                groupShape = shape,
+                                          selectionShape = selectionShape,
+                                          checkedBackgroundColor = selectionColor,
+                                          isSelected = selected,''')
+          edit(app_list, '''                                HorizontalDivider(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+                                              .padding(start = 70.dp, end = 12.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))''', '''                                HorizontalDivider(
+                                              modifier = Modifier.fillMaxWidth()
+                                                  .background(colors.surface)
+                                                  .background(if (joinsNext) selectionColor else Color.Transparent)
+                                                  .padding(start = 70.dp, end = 12.dp),
+                                              color = colors.outlineVariant.copy(alpha = 0.55f),
+                                          )''')
+          print('V9.1.2 prepared: Unica display name and connected selection highlights')
+
+          # V9.2: reliability fixes. No new feature entry points or UI redesign.
+          # Keep the original inputs in the source archive, outside Android resources.
+          original_data = src / 'third_party/uad-data'
+          original_data.mkdir(parents=True, exist_ok=True)
+          shutil.copy2(raw_db, original_data / 'bloat_list.json')
+          shutil.copy2(loc / res / 'files/bloat_descriptions.json', original_data / 'bloat_descriptions.json')
+          # The application consumes only these two fields. Preserve every package and its risk value.
+          compact = {pkg: {k: v for k, v in entry.items() if k in ('description', 'removal') and v is not None}
+                     for pkg, entry in db.items()}
+          if len(compact) != len(db):
+              raise RuntimeError('Unexpected database package loss')
+          write(files / 'lite_bloat.json', json.dumps(compact, ensure_ascii=False, separators=(',', ':')))
+          print('Compact offline database:', (files / 'lite_bloat.json').stat().st_size, 'bytes')
+
+          # Bounded local ROM detection: drain the pipe concurrently and terminate the process on failure.
+          # Android minSdk 28 supports Process.waitFor(timeout) and destroyForcibly().
+          write(src / 'composeApp/src/androidMain' / platform_rel, '''package io.github.samolego.canta.util
+
+          import android.os.Build
+          import java.util.concurrent.FutureTask
+          import java.util.concurrent.TimeUnit
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.runInterruptible
+
+          internal actual suspend fun liteDeviceProfile(): DeviceProfile? = runInterruptible(Dispatchers.IO) {
+              val process = ProcessBuilder("/system/bin/getprop").redirectErrorStream(true).start()
+              val reader = FutureTask<String> { process.inputStream.bufferedReader().use { it.readText() } }
+              try {
+                  Thread(reader, "unica-getprop").apply { isDaemon = true; start() }
+                  check(process.waitFor(3, TimeUnit.SECONDS)) { "ROM property query timed out" }
+                  check(process.exitValue() == 0) { "ROM property query failed" }
+                  val props = parseGetprop(reader.get(1, TimeUnit.SECONDS), LOCAL_PROP_KEYS)
+                  check(props["ro.build.version.sdk"]?.toIntOrNull() == Build.VERSION.SDK_INT &&
+                      !props["ro.product.manufacturer"].isNullOrBlank()) { "ROM property query incomplete" }
+                  val context = deviceContextOf(props)
+                  DeviceProfile(
+                      brand = props["ro.product.brand"]?.takeIf { it.isNotBlank() } ?: Build.BRAND,
+                      model = Build.MODEL,
+                      device = Build.DEVICE,
+                      sdk = Build.VERSION.SDK_INT,
+                      release = Build.VERSION.RELEASE,
+                      rom = context.rom,
+                      romVersion = context.romVersion,
+                      fingerprint = Build.FINGERPRINT,
+                      marketName = marketNameOf(props),
+                      romBuild = romBuildOf(props),
+                      manufacturer = props["ro.product.manufacturer"] ?: Build.MANUFACTURER,
+                  )
+              } finally {
+                  if (process.isAlive) process.destroyForcibly()
+                  reader.cancel(true)
+              }
+          }
+          ''')
+          edit(src / base / 'util/SafetyRules.kt', '    val romBuild: String = "",', '    val romBuild: String = "",\n    val manufacturer: String = "",')
+
+          # Conservative matching on incomplete identity. A possible CRITICAL rule must never
+          # be overridden by a more specific SAFE rule, nor by the existing advanced setting.
+          write(src / base / 'util/LiteRulePolicy.kt', '''package io.github.samolego.canta.util
+
+          internal fun SafetyRule.possiblyApplies(profile: DeviceProfile): Boolean {
+              if (matches(profile)) return true
+              val parts = scope.split(':')
+              return when (parts[0].uppercase()) {
+                  "BRAND" -> {
+                      val brand = parts.getOrNull(1)
+                      brand.isNullOrBlank() || profile.brand.isBlank() || profile.brand.equals("unknown", true) ||
+                          profile.manufacturer.isBlank() || profile.manufacturer.equals("unknown", true) || brand.equals(profile.manufacturer, true)
+                  }
+                  "MODEL" -> profile.device.isBlank() || profile.device.equals("unknown", true)
+                  "ROM" -> {
+                      // The upstream stock fallback also covers unrecognized vendor ROMs.
+                      profile.rom.lowercase() in setOf("stock", "unknown", "other", "") ||
+                          (parts.getOrNull(1).equals(profile.rom, true) && profile.romVersion <= 0)
+                  }
+                  else -> true // Unknown scope: do not silently discard a restrictive rule.
+              }
+          }
+          ''')
+          # Replace the V9 cached repository directly, avoiding a long chain of fragile regexes.
+          write(repo, '''package io.github.samolego.canta.data.bloat
+
+          import io.github.samolego.canta.data.AppBlobStorage
+          import io.github.samolego.canta.data.CantaSettings
+          import io.github.samolego.canta.data.app.AppBadgeInfo
+          import io.github.samolego.canta.generated.resources.*
+          import io.github.samolego.canta.util.SafetyRules
+          import io.github.samolego.canta.util.SafetyStatus
+          import io.github.samolego.canta.util.liteDeviceProfile
+          import io.github.samolego.canta.util.possiblyApplies
+          import io.ktor.client.HttpClient
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.sync.Mutex
+          import kotlinx.coroutines.sync.withLock
+          import kotlinx.coroutines.withContext
+          import kotlinx.serialization.json.Json
+          import kotlinx.serialization.json.JsonObject
+          import kotlinx.serialization.json.JsonPrimitive
+          import org.jetbrains.compose.resources.getString
+
+          const val DEFAULT_BLOAT_URL = "https://raw.githubusercontent.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation/main/resources/assets/uad_lists.json"
+          const val DEFAULT_BLOAT_COMMITS_URL = "https://api.github.com/repos/Universal-Debloater-Alliance/universal-android-debloater-next-generation/commits?path=resources%2Fassets%2Fuad_lists.json"
+
+          data class BloatData(internal val description: String?, internal val badgeInfo: AppBadgeInfo?)
+
+          class BloatRepository() {
+              @Suppress("UNUSED_PARAMETER")
+              constructor(client: HttpClient, cache: AppBlobStorage, settings: CantaSettings) : this()
+
+              private data class Snapshot(val data: Map<String, BloatData>, val critical: Set<String>, val languageKey: Pair<String, String>)
+              private val cacheMutex = Mutex()
+              private var cached: Snapshot? = null
+
+              fun isCriticalPackage(packageName: String): Boolean = cached?.critical?.contains(packageName) == true
+
+              suspend fun load(): Map<String, BloatData> = cacheMutex.withLock {
+                  // Resolve UI strings outside the CPU-bound parser. Cache only successful reads.
+                  val warningCritical = getString(Res.string.lite_rule_critical)
+                  val warningRisky = getString(Res.string.lite_rule_risky)
+                  val languageKey = warningCritical to warningRisky
+                  cached?.takeIf { it.languageKey == languageKey }?.let { return@withLock it.data }
+                  val raw = Res.readBytes("files/lite_bloat.json").decodeToString()
+                  val rulesRaw = Res.readBytes(SafetyRules.RESOURCE_PATH).decodeToString()
+                  val profile = checkNotNull(liteDeviceProfile()) { "Device safety profile unavailable" }
+                  val result = withContext(Dispatchers.Default) {
+                      val data = Json.parseToJsonElement(raw) as JsonObject
+                      val entries = data.mapValues { (_, item) ->
+                          val entry = item as JsonObject
+                          BloatData(
+                              description = (entry["description"] as? JsonPrimitive)?.content,
+                              badgeInfo = (entry["removal"] as? JsonPrimitive)?.content?.let { AppBadgeInfo.byNameIgnoreCaseOrNull(it) },
+                          )
+                      }.toMutableMap()
+                      val rules = SafetyRules(rulesRaw)
+                      check(rules.all.isNotEmpty() && entries.isNotEmpty()) { "Missing offline safety data" }
+                      val critical = mutableSetOf<String>()
+                      for ((pkg, group) in rules.all.groupBy { it.pkg }) {
+                          val restrictive = group.filter { it.safety != SafetyStatus.SAFE && it.possiblyApplies(profile) }
+                          val rule = restrictive.firstOrNull { it.safety == SafetyStatus.CRITICAL }
+                              ?: restrictive.firstOrNull() ?: continue
+                          val previous = entries[pkg]
+                          val isCritical = rule.safety == SafetyStatus.CRITICAL
+                          if (isCritical) critical.add(pkg)
+                          val badge = if (isCritical || previous?.badgeInfo == AppBadgeInfo.UNSAFE) AppBadgeInfo.UNSAFE else AppBadgeInfo.EXPERT
+                          val warning = if (isCritical) warningCritical else warningRisky
+                          val description = listOfNotNull(previous?.description, warning, rule.why.takeIf { it.isNotBlank() }).joinToString("\\n\\n")
+                          entries[pkg] = BloatData(description, badge)
+                      }
+                      Snapshot(entries.toMap(), critical.toSet(), languageKey)
+                  }
+                  cached = result
+                  result.data
+              }
+          }
+          ''')
+
+          # Android operations target the current application user/profile (ShizukuServices.userId).
+          # Use public current-user APIs; do not pretend to query another user's role holders.
+          edit(handler_contract, '    suspend fun loadApps(): List<AppInfo>', '''    suspend fun loadApps(): List<AppInfo>
+
+              /** Current-user critical role holders; unavailable on unported platforms. */
+              suspend fun dynamicProtectedPackages(): Set<String> = error("Current-user role protection unavailable")''')
+          edit(android_handler, '    override suspend fun canResetToFactory(packageName: String): Boolean =', '''    override suspend fun dynamicProtectedPackages(): Set<String> = withContext(packageDispatcher) {
+                  check(ShizukuServices.userId == android.os.Process.myUserHandle().hashCode()) { "Wrong user for role protection" }
+                  buildSet {
+                      val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                      // Protect all resolvable Home candidates, including the active launcher.
+                      packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName?.let { add(it) }
+                      packageManager.queryIntentActivities(home, PackageManager.MATCH_DEFAULT_ONLY).forEach { add(it.activityInfo.packageName) }
+                      val ime = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)
+                      if (!ime.isNullOrBlank()) {
+                          val component = android.content.ComponentName.unflattenFromString(ime)
+                          checkNotNull(component) { "Cannot identify default input method" }
+                          add(component.packageName)
+                      }
+                      val inputMethods = context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                      inputMethods?.enabledInputMethodList?.forEach { add(it.packageName) }
+                      val telecom = context.getSystemService(android.telecom.TelecomManager::class.java)
+                      val dialer = telecom?.defaultDialerPackage
+                      if (!dialer.isNullOrBlank()) add(dialer)
+                      else packageManager.queryIntentActivities(Intent(Intent.ACTION_DIAL, android.net.Uri.parse("tel:0")), 0)
+                          .forEach { add(it.activityInfo.packageName) }
+                      val sms = android.provider.Telephony.Sms.getDefaultSmsPackage(context)
+                      if (!sms.isNullOrBlank()) add(sms)
+                      else packageManager.queryIntentActivities(Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:0")), 0)
+                          .forEach { add(it.activityInfo.packageName) }
+                      // Missing Home or IME can be legitimate on managed/headless devices; protect all
+                      // candidates reported by Android, while exceptions abort destructive preflight.
+                  }
+              }
+
+              override suspend fun canResetToFactory(packageName: String): Boolean =''')
+
+          # Cache a single icon lookup and display-order snapshot on each metadata refresh.
+          edit(android_handler, '    private var packages: List<Pair<PackageDetails, ApplicationInfo?>> = emptyList()', '''    private var packages: List<Pair<PackageDetails, ApplicationInfo?>> = emptyList()
+              private data class IconSnapshot(val byPackage: Map<String, ApplicationInfo?>, val displayOrder: List<String>)
+              @Volatile
+              private var iconSnapshot = IconSnapshot(emptyMap(), emptyList())''')
+          edit(android_handler, '        packages.map { (details, _) -> AppInfo(details) }', '''        iconSnapshot = IconSnapshot(
+                      packages.associate { (details, appInfo) -> details.packageName to appInfo },
+                      packages.map { it.first }.inDisplayOrder().map { it.packageName },
+                  )
+                  packages.map { (details, _) -> AppInfo(details) }''')
+          replace_regex(android_handler, r'(?ms)^    private fun loadIconsFor\(requested: Set<String>\?\): Flow<Pair<String, ImageBitmap>> = flow \{.*?^    \}', '''    private fun loadIconsFor(requested: Set<String>?): Flow<Pair<String, ImageBitmap>> = flow {
+                  val snapshot = iconSnapshot
+                  val sizePx = iconSizePx
+                  val ordered = requested?.toList() ?: snapshot.displayOrder
+                  coroutineScope {
+                      for (batch in ordered.chunked(8)) {
+                          val jobs = batch.map { pkg ->
+                              async(iconDispatcher) {
+                                  snapshot.byPackage[pkg]?.let { packageManager.loadIconBitmap(it, sizePx) }
+                                      ?.let { pkg to it.asImageBitmap() }
+                              }
+                          }
+                          jobs.forEach { job -> job.await()?.let { emit(it) } }
+                      }
+                  }
+              }''')
+
+          # Reject unknown system packages by default; preserve the existing explicit advanced override.
+          # No override for local critical rules, the tool itself, Shizuku or critical current-user roles.
+          edit(list_vm, 'CANTA_PACKAGE_NAME, "moe.shizuku.privileged.api", "android", "com.android.systemui",',
+               'CANTA_PACKAGE_NAME, "moe.shizuku.privileged.api", "rikka.shizuku", "android", "com.android.systemui",')
+          edit(list_vm, '    private var loadJob: Job? = null', '''    private var loadJob: Job? = null
+              private var loadGeneration = 0L
+              private var dynamicProtected by mutableStateOf(emptySet<String>())''')
+          edit(list_vm, '        if (app.packageName in alwaysProtected || bloatRepository.isCriticalPackage(app.packageName)) return false\n        return allowUnsafe || app.badgeInfo != AppBadgeInfo.UNSAFE', '''        if (app.packageName in alwaysProtected || app.packageName in dynamicProtected ||
+                      bloatRepository.isCriticalPackage(app.packageName)) return false
+                  if (app.isSystemApp && app.badgeInfo == null) return allowUnsafe
+                  return allowUnsafe || app.badgeInfo != AppBadgeInfo.UNSAFE''')
+          edit(list_vm, '        old?.cancel()\n        return viewModelScope.launch {\n            old?.join()\n            load()', '''        val generation = ++loadGeneration
+                  old?.cancel()
+                  return viewModelScope.launch {
+                      old?.join()
+                      if (generation == loadGeneration) load(generation)''')
+          edit(list_vm, '        isChangingUser = true\n        safetyReady = false', '        isChangingUser = true\n        ++loadGeneration\n        safetyReady = false')
+          edit(list_vm, '            hasSafetySnapshot = false\n            cantaHandler.selectUser(id)', '            hasSafetySnapshot = false\n            dynamicProtected = emptySet()\n            cantaHandler.selectUser(id)')
+          edit(list_vm, '    private suspend fun load() = coroutineScope {', '    private suspend fun load(generation: Long) = coroutineScope {')
+          edit(list_vm, '            applyBloatData(bloatRepository.load())\n            safetyReady = user == cantaHandler.selectedUserId', '''            applyBloatData(bloatRepository.load())
+                      dynamicProtected = cantaHandler.dynamicProtectedPackages()
+                      // Drop newly protected installed apps from selection, not recoverable apps.
+                      val forbidden = _apps.filter { !it.isUninstalled &&
+                          (it.packageName in alwaysProtected || it.packageName in dynamicProtected || bloatRepository.isCriticalPackage(it.packageName)) }
+                          .map { it.packageName }.toSet()
+                      selectedApps.removeAll(forbidden)
+                      safetyReady = user == cantaHandler.selectedUserId && generation == loadGeneration''')
+          edit(list_vm, '        } catch (error: Exception) {\n            safetyReady = false\n            LogUtils.e(TAG, "Package or safety-data load failed: ${error.message}")\n        } finally {\n            isLoading = false\n            isLoadingBadges = false\n        }', '''        } catch (error: Exception) {
+                      if (generation == loadGeneration) safetyReady = false
+                      LogUtils.e(TAG, "Package or safety-data load failed: ${error.message}")
+                  } finally {
+                      // A cancelled older icon/refresh job must not clear a new refresh's loading flags.
+                      if (generation == loadGeneration) {
+                          isLoading = false
+                          isLoadingBadges = false
+                      }
+                  }''')
+          edit(list_vm, '            val fresh = cantaHandler.loadApps().associateBy { it.packageName }\n            if (expectedUser', '''            val fresh = cantaHandler.loadApps().associateBy { it.packageName }
+                      if (type == AppsType.INSTALLED) dynamicProtected = cantaHandler.dynamicProtectedPackages()
+                      if (expectedUser''')
+          edit(list_vm, '                if (!cantaHandler.isAuthorized || expectedUser != cantaHandler.selectedUserId) break\n                attempted = true', '''                if (!cantaHandler.isAuthorized || expectedUser != cantaHandler.selectedUserId) break
+                          if (type == AppsType.INSTALLED) {
+                              dynamicProtected = cantaHandler.dynamicProtectedPackages()
+                              if (pkg in dynamicProtected || !cantaHandler.isAuthorized || expectedUser != cantaHandler.selectedUserId) break
+                          }
+                          attempted = true''')
+          # The UI and empty-state reset use the same default (system-only).
+          edit(app_list, 'model.onlySystem = false', 'model.onlySystem = true')
+          edit(app_list, '(model.selectedFilter != Filter.any || model.onlySystem)', '(model.selectedFilter != Filter.any || !model.onlySystem)')
+
+          # Unclassified system applications require an explicit confirmation even if the normal
+          # confirmation preference is disabled. Preset requests use the same operation preflight.
+          edit(main_vm, 'app.packageName in request.packages && app.badgeInfo == AppBadgeInfo.UNSAFE',
+               'app.packageName in request.packages && (app.badgeInfo == AppBadgeInfo.UNSAFE || (app.isSystemApp && app.badgeInfo == null))')
+          edit(settings, 'description = stringResource(Res.string.allow_unsafe_uninstalls_description),',
+               'description = stringResource(Res.string.lite_allow_unsafe_desc),')
+
+          # Localize rule warning prefixes; the original data descriptions/reasons are not machine translated.
+          v92_strings = {
+              'lite_allow_unsafe_desc': ('Allow selecting unclassified system apps and unsafe apps. Extra confirmation is required; critical protection cannot be overridden.', '\u5141\u8bb8\u9009\u62e9\u672a\u5206\u7c7b\u7cfb\u7edf\u5e94\u7528\u548c\u5371\u9669\u5e94\u7528\uff0c\u5378\u8f7d\u524d\u987b\u518d\u6b21\u786e\u8ba4\u3002\u5173\u952e\u7ec4\u4ef6\u4fdd\u62a4\u4e0d\u53ef\u89e3\u9664\u3002', '\u5141\u8a31\u9078\u64c7\u672a\u5206\u985e\u7cfb\u7d71\u61c9\u7528\u7a0b\u5f0f\u548c\u5371\u96aa\u61c9\u7528\u7a0b\u5f0f\uff0c\u79fb\u9664\u524d\u9808\u518d\u6b21\u78ba\u8a8d\u3002\u95dc\u9375\u5143\u4ef6\u4fdd\u8b77\u4e0d\u53ef\u89e3\u9664\u3002'),
+              'lite_rule_critical': ('Local rule: critical component; do not remove.', '\u672c\u5730\u89c4\u5219\uff1a\u5173\u952e\u7ec4\u4ef6\uff0c\u8bf7\u52ff\u5378\u8f7d\u3002', '\u672c\u5730\u898f\u5247\uff1a\u95dc\u9375\u5143\u4ef6\uff0c\u8acb\u52ff\u79fb\u9664\u3002'),
+              'lite_rule_risky': ('Local rule: removal may cause problems; use caution.', '\u672c\u5730\u89c4\u5219\uff1a\u5b58\u5728\u98ce\u9669\uff0c\u8c28\u614e\u5378\u8f7d\u3002', '\u672c\u5730\u898f\u5247\uff1a\u5b58\u5728\u98a8\u96aa\uff0c\u8b39\u614e\u79fb\u9664\u3002'),
+              'lite_credits': ('Canta / UniCanta: LGPL-3.0. UAD-ng data: GPL-3.0.', 'Canta / UniCanta\uff1aLGPL-3.0\uff1bUAD-ng \u6570\u636e\uff1aGPL-3.0', 'Canta / UniCanta\uff1aLGPL-3.0\uff1bUAD-ng \u8cc7\u6599\uff1aGPL-3.0'),
+          }
+          for folder, index in [('values', 0), ('values-zh', 1), ('values-zh-rCN', 1), ('values-zh-rTW', 2), ('values-zh-rHK', 2)]:
+              p = src / res / folder / 'lite_ui.xml'
+              root = ET.parse(p).getroot()
+              existing = {node.get('name'): node for node in root}
+              for name, versions in v92_strings.items():
+                  node = existing.get(name)
+                  if node is None:
+                      node = ET.SubElement(root, 'string', {'name': name})
+                  node.text = versions[index]
+              ET.indent(root, space='    ')
+              ET.ElementTree(root).write(p, encoding='utf-8', xml_declaration=True)
+          print('V9.2 prepared: bounded ROM detection, conservative rules, current-user role protection, refresh ownership, cached icon index, localized warnings')
+
+
           # Actual installed version and generated BuildInfo share Gradle properties.
           gradle_properties = src / 'gradle.properties'
           props = gradle_properties.read_text(encoding='utf-8')
           match = re.search(r'^version_code=(\d+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_code')
-          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 16}')
+          replace_regex(gradle_properties, r'^version_code=\d+$', f'version_code={int(match.group(1)) + 18}')
           match = re.search(r'^version_name=([^\n]+)$', props, re.M)
           if match is None:
               raise RuntimeError('Missing upstream version_name')
-          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.9.1.1')
+          replace_regex(gradle_properties, r'^version_name=[^\n]+$', f'version_name={match.group(1).strip()}-lite.9.2')
           print('V8 UI prepared: design tokens, persistent navigation, opaque transitions, empty states and version')
 
           # Credits and build provenance. Keep original licenses and provide the modified source.
           shutil.copy2(loc / 'LICENSE', src / 'LICENSE-UniCanta')
-          write(src / 'LITE-CHANGES.md', f'''# UniCanta Lite (unofficial)
+          write(src / 'LITE-CHANGES.md', f'''# Unica (unofficial; formerly UniCanta Lite)
 
           Modified on {datetime.date.today().isoformat()}.
 
@@ -3011,10 +3370,20 @@ jobs:
           metadata in one snapshot while preserving the existing safety preflight.
           V9.1.1 aligns inline risk labels, compacts the solid warning chip, and
           replaces default row/menu and tab ripples with small draw-only feedback.
-          The version is marked -lite.9.1.1 and the upstream attribution is retained.
+          V9.1.2 renames the app to Unica, retains the existing package ID and original
+          launcher icon, and joins the highlights of adjacent selected list rows.
+          V9.2 adds bounded local ROM detection, conservative restrictive-rule matching,
+          current-user launcher/IME/dialer/SMS protection, unknown-system-package
+          protection by default, refresh ownership, cached icon lookup, localized
+          warning prefixes and a compact database. Original data inputs are archived
+          under third_party/uad-data; UAD-ng repository license is GPL-3.0.
+          The version is marked -lite.9.2 and the upstream attribution is retained.
           The release variant uses the upstream R8 and resource shrinking rules.
-          CI uses the runner's temporary debug key if no release key is configured;
-          signatures may differ between runs. Do not treat it as a production key.
+          CI supports optional private signing secrets; the Release APK is re-signed
+          after Gradle runs. If none of the four secrets are set, a temporary test
+          signature is allowed only when fixed signing was not required. Partial
+          configuration fails. No key is archived.
+          The underlying source and data copyrights and licenses remain applicable.
           Original source and data licenses remain applicable; see the LICENSE files.
           ''')
           # Resolve the actual workflow filename, including renamed .yml/.yaml files.
@@ -3037,13 +3406,13 @@ jobs:
             --output source/LICENSE-UAD-GPL-3.0
           mkdir -p output
           # Archive the exact patched source, not the unmodified checkout.
-          tar --exclude=.git --exclude=.gradle --exclude=build -czf output/unicanta-lite-source.tar.gz -C source .
+          tar --exclude=.git --exclude=.gradle --exclude=build -czf output/unica-source.tar.gz -C source .
 
       - name: Upload generated source
         uses: actions/upload-artifact@v4
         with:
-          name: UniCanta-Lite-source
-          path: output/unicanta-lite-source.tar.gz
+          name: Unica-source
+          path: output/unica-source.tar.gz
           if-no-files-found: error
           retention-days: 30
 
@@ -3053,10 +3422,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ../output
-          ./gradlew :androidApp:assembleRelease --stacktrace --no-daemon --console=plain 2>&1 | tee ../output/gradle-build.log
+          ./gradlew :androidApp:assembleRelease --stacktrace --no-configuration-cache --console=plain 2>&1 | tee ../output/gradle-build.log
 
       - name: Prepare APK and checksum
         shell: bash
+        env:
+          UNICA_KEYSTORE_BASE64: ${{ secrets.UNICA_KEYSTORE_BASE64 }}
+          UNICA_STORE_PASSWORD: ${{ secrets.UNICA_STORE_PASSWORD }}
+          UNICA_KEY_ALIAS: ${{ secrets.UNICA_KEY_ALIAS }}
+          UNICA_KEY_PASSWORD: ${{ secrets.UNICA_KEY_PASSWORD }}
+          REQUIRE_FIXED_SIGNATURE: ${{ inputs.require_fixed_signature }}
         run: |
           set -euo pipefail
           mapfile -t apks < <(find source/androidApp/build/outputs/apk/release -maxdepth 1 -name '*.apk' -type f)
@@ -3064,23 +3439,52 @@ jobs:
             echo 'Expected exactly one APK' >&2
             exit 1
           fi
-          cp "${apks[0]}" output/UniCanta-Lite.apk
+          cp "${apks[0]}" output/Unica.apk
           aapt2=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -n 1)
           test -n "$aapt2"
-          "$aapt2" dump permissions output/UniCanta-Lite.apk | tee output/permissions.txt
+          apksigner="$(dirname "$aapt2")/apksigner"
+          test -x "$apksigner"
+          # Never silently downgrade a partially configured private signing key.
+          configured=0
+          for value in "$UNICA_KEYSTORE_BASE64" "$UNICA_STORE_PASSWORD" "$UNICA_KEY_ALIAS" "$UNICA_KEY_PASSWORD"; do
+            if [ -n "$value" ]; then configured=$((configured + 1)); fi
+          done
+          unset value
+          if [ "$configured" -eq 4 ]; then
+            umask 077
+            keydir=$(mktemp -d "$RUNNER_TEMP/unica-signing.XXXXXX")
+            trap 'rm -rf -- "$keydir"' EXIT
+            printf '%s' "$UNICA_KEYSTORE_BASE64" | base64 --decode > "$keydir/unica.keystore"
+            test -s "$keydir/unica.keystore"
+            "$apksigner" sign --ks "$keydir/unica.keystore" \
+              --ks-key-alias "$UNICA_KEY_ALIAS" \
+              --ks-pass env:UNICA_STORE_PASSWORD --key-pass env:UNICA_KEY_PASSWORD \
+              --v4-signing-enabled false --out "$keydir/Unica.apk" output/Unica.apk
+            mv "$keydir/Unica.apk" output/Unica.apk
+            rm -rf -- "$keydir"
+            trap - EXIT
+            printf '%s\n' 'Fixed private signing key' > output/signing.txt
+          elif [ "$configured" -ne 0 ] || [ "${REQUIRE_FIXED_SIGNATURE:-false}" = true ]; then
+            echo '::error::Fixed signing requires all four Unica signing secrets.'
+            exit 1
+          else
+            echo '::warning::Temporary test signature; future APKs may require uninstall/reinstall.'
+            printf '%s\n' 'Temporary test signature (not suitable for distribution)' > output/signing.txt
+          fi
+          unset UNICA_KEYSTORE_BASE64 UNICA_STORE_PASSWORD UNICA_KEY_ALIAS UNICA_KEY_PASSWORD
+          "$aapt2" dump permissions output/Unica.apk | tee output/permissions.txt
           if grep -Eq "android\.permission\.INTERNET([']|$)" output/permissions.txt; then
             echo 'Unexpected INTERNET permission in APK' >&2
             exit 1
           fi
-          "$aapt2" dump badging output/UniCanta-Lite.apk > output/badging.txt
+          "$aapt2" dump badging output/Unica.apk > output/badging.txt
           grep -q "package: name='io.github.unicantalite.app'" output/badging.txt
-          apksigner="$(dirname "$aapt2")/apksigner"
-          test -x "$apksigner"
-          "$apksigner" verify --verbose output/UniCanta-Lite.apk
+          grep -Fxq "application-label:'Unica'" output/badging.txt
+          "$apksigner" verify --verbose --print-certs output/Unica.apk | tee output/signing-certificate.txt
           python3 - <<'PY'
           from pathlib import Path
           import zipfile
-          apk = Path('output/UniCanta-Lite.apk')
+          apk = Path('output/Unica.apk')
           with zipfile.ZipFile(apk) as archive:
               dex = [entry for entry in archive.infolist() if entry.filename.endswith('.dex')]
               report = (
@@ -3092,31 +3496,44 @@ jobs:
           print(report, end='')
           Path('output/size.txt').write_text(report, encoding='utf-8')
           PY
-          (cd output && sha256sum UniCanta-Lite.apk > SHA256SUMS.txt)
+          (cd output && sha256sum Unica.apk > SHA256SUMS.txt)
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: UniCanta-Lite-APK
+          name: Unica-APK
           path: |
-            output/UniCanta-Lite.apk
+            output/Unica.apk
             output/SHA256SUMS.txt
             output/permissions.txt
             output/size.txt
+            output/signing.txt
+            output/signing-certificate.txt
           if-no-files-found: error
           retention-days: 30
 
+
+      - name: Upload R8 mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: Unica-R8-mapping
+          path: source/androidApp/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Upload diagnostic source on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: UniCanta-Lite-diagnostics
+          name: Unica-diagnostics
           path: |
             source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/ui/
             source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/data/bloat/BloatRepository.kt
             source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/core/CantaHandler.kt
             source/composeApp/src/androidMain/kotlin/io/github/samolego/canta/core/AndroidCantaHandler.kt
+            source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/util/LiteRulePolicy.kt
+            source/composeApp/src/commonMain/kotlin/io/github/samolego/canta/util/SafetyRules.kt
+            source/composeApp/src/androidMain/kotlin/io/github/samolego/canta/util/LiteDeviceProfile.kt
             source/gradle.properties
             output/gradle-build.log
             output/source-preparation.log
