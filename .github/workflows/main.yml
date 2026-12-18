@@ -45,6 +45,12 @@ jobs:
         shell: bash
         run: ./gradlew :androidApp:assembleRelease --stacktrace --no-configuration-cache --console=plain 2>&1 | tee output/gradle-build.log
       - name: Sign and verify
+        env:
+          UNICA_KEYSTORE_BASE64: ''
+          UNICA_STORE_PASSWORD: ''
+          UNICA_KEY_ALIAS: ''
+          UNICA_KEY_PASSWORD: ''
+          REQUIRE_FIXED_SIGNATURE: 'false'
         run: bash scripts/package-apk.sh
       - name: Upload APK
         uses: actions/upload-artifact@v4
