@@ -1,8 +1,12 @@
 name: Build Unica
 
 on:
-  push:
-    branches: [native-project]
+  workflow_dispatch:
+    inputs:
+      require_fixed_signature:
+        description: Require a fixed signing key
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,11 +50,11 @@ jobs:
         run: ./gradlew :androidApp:assembleRelease --stacktrace --no-configuration-cache --console=plain 2>&1 | tee output/gradle-build.log
       - name: Sign and verify
         env:
-          UNICA_KEYSTORE_BASE64: ''
-          UNICA_STORE_PASSWORD: ''
-          UNICA_KEY_ALIAS: ''
-          UNICA_KEY_PASSWORD: ''
-          REQUIRE_FIXED_SIGNATURE: 'false'
+          UNICA_KEYSTORE_BASE64: ${{ secrets.UNICA_KEYSTORE_BASE64 }}
+          UNICA_STORE_PASSWORD: ${{ secrets.UNICA_STORE_PASSWORD }}
+          UNICA_KEY_ALIAS: ${{ secrets.UNICA_KEY_ALIAS }}
+          UNICA_KEY_PASSWORD: ${{ secrets.UNICA_KEY_PASSWORD }}
+          REQUIRE_FIXED_SIGNATURE: ${{ inputs.require_fixed_signature }}
         run: bash scripts/package-apk.sh
       - name: Upload APK
         uses: actions/upload-artifact@v4
